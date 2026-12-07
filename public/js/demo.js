@@ -47,7 +47,7 @@ function build(universe) {
   if (cache && cache.key === key) return cache;
   const r0 = rng(hash('mkt' + today));
   const sectors = universe.sectors.map(s => s.name);
-  const broad = new Set(['Nifty 50', 'Sensex', 'Mid Select']);
+  const broad = new Set(universe.sectors.filter((s) => s.broad || s.fno || ['Nifty 50', 'Sensex', 'Mid Select'].includes(s.name)).map((s) => s.name));
   // Today's theme: one or two sectors run hard, one or two lag.
   const order = sectors.filter(s => !broad.has(s)).sort(() => r0() - 0.5);
   const theme = {}; order.forEach((s, i) => { theme[s] = i === 0 ? 0.026 : i === 1 ? 0.013 : i === order.length - 1 ? -0.017 : i === order.length - 2 ? -0.008 : (r0() - 0.45) * 0.01; });

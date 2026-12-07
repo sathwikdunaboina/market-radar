@@ -106,6 +106,18 @@ test('demo data has the live API shapes', () => {
   assert.equal(demo.optionChain(universe, 'SENSEX'), null);
 });
 
+test('universe: the F&O list is complete and every F&O stock has an industry sector', () => {
+  const broad = (s) => s.broad || s.fno;
+  const f = universe.sectors.filter((s) => s.fno);
+  assert.equal(f.length, 1);
+  const list = f[0].stocks;
+  assert.ok(list.length > 150, 'F&O list looks too short');
+  assert.equal(new Set(list).size, list.length, 'no duplicates');
+  const industry = new Set(universe.sectors.filter((s) => !broad(s)).flatMap((s) => s.stocks));
+  assert.deepEqual(list.filter((x) => !industry.has(x)), []);
+  for (const s of universe.sectors) assert.equal(new Set(s.stocks).size, s.stocks.length, `duplicate in ${s.name}`);
+});
+
 test('resample 1m to 3m keeps OHLCV', () => {
   const t0 = Date.UTC(2026, 0, 5, 3, 45);
   const c = Array.from({ length: 6 }, (_, i) => [t0 + i * 60000, 10 + i, 11 + i, 9 + i, 10.5 + i, 1]);

@@ -14,7 +14,9 @@ const cls = (x) => (x > 0 ? 'up' : x < 0 ? 'down' : 'flat');
 const P = A.pctStr, F = A.fmt;
 const inr = (x) => (Number.isFinite(x) ? '₹' + F(x) : '–');
 const crore = (x) => (x >= 1e7 ? '₹' + (x / 1e7).toLocaleString('en-IN', { maximumFractionDigits: x >= 1e9 ? 0 : 1 }) + ' Cr' : '₹' + (x / 1e5).toFixed(1) + ' L');
-const BROAD = ['Nifty 50', 'Sensex', 'Mid Select'];
+// Broad lists (Nifty 50, F&O, ...) overlap the industry sectors; a stock's home sector is its first industry one.
+const isBroad = (s) => !!(s && (s.broad || s.fno || ['Nifty 50', 'Sensex', 'Mid Select'].includes(s.name)));
+const fnoList = () => new Set((U.sectors.find((s) => s.fno) || { stocks: [] }).stocks);
 const VIEWS = ['sectors', 'sentiment', 'swing'];
 
 function heat(p) {
@@ -32,13 +34,13 @@ let U;
 const sectorOf = {}, primary = {};
 const S = {
   market: null, snaps: {}, idxSnaps: {}, sums: [], swing: null,
-  sizeBy: 'turnover', sort: {}, query: {},
+  sizeBy: 'turnover', heatScope: 'all', swingScope: 'all', sort: {}, query: {},
   idx: 'NIFTY', idxTf: '5m',
   swingFilter: { bo10: 'all', bo50: 'all', rev: 'all' }, swingAll: {},
   seen: new Set(), primedSwing: false, alerts: [], unread: 0,
   view: 'sectors', modalSym: null, lastServerAlert: 0, busy: {}, lastIdxKey: '',
 };
-const PREF_KEYS = ['sizeBy', 'idx', 'idxTf'];
+const PREF_KEYS = ['sizeBy', 'heatScope', 'swingScope', 'idx', 'idxTf'];
 function loadPrefs() { try { Object.assign(S, JSON.parse(localStorage.getItem('mr-prefs') || '{}')); } catch { /* storage unavailable */ } }
 function savePrefs() { try { localStorage.setItem('mr-prefs', JSON.stringify(Object.fromEntries(PREF_KEYS.map((k) => [k, S[k]])))); } catch { /* ignore */ } }
 const once = (key, fn) => async (...a) => { if (S.busy[key]) return; S.busy[key] = true; try { await fn(...a); } catch (e) { console.error(e); } finally { S.busy[key] = false; } };
@@ -47,7 +49,8 @@ const once = (key, fn) => async (...a) => { if (S.busy[key]) return; S.busy[key]
 async function boot() {
   U = await init();
   for (const s of U.sectors) for (const sym of s.stocks) (sectorOf[sym] ||= []).push(s.name);
-  for (const [sym, list] of Object.entries(sectorOf)) primary[sym] = list.find((n) => !BROAD.includes(n)) || list[0];
+  const byName = Object.fromEntries(U.sectors.map((s) => [s.name, s]));
+  for (const [sym, list] of Object.entries(sectorOf)) primary[sym] = list.find((n) => !isBroad(byName[n])) || list[0];
   loadPrefs();
   buildStatic();
   window.addEventListener('hashchange', route);
@@ -84,6 +87,19 @@ function buildStatic() {
   // sectors
   $$('[data-size]').forEach((b) => b.classList.toggle('on', b.dataset.size === S.sizeBy));
   $('.seg[aria-label="Tile size"]').addEventListener('click', (e) => { const b = e.target.closest('[data-size]'); if (!b) return; S.sizeBy = b.dataset.size; savePrefs(); $$('[data-size]').forEach((x) => x.classList.toggle('on', x === b)); renderTreemap(); });
+  const hasFno = U.sectors.some((s) => s.fno);
+  for (const [sel, key, after] of [['#heat-scope', 'heatScope', () => renderTreemap()], ['#swing-scope', 'swingScope', () => renderSwing()]]) {
+    const g = $(sel);
+    g.hidden = !hasFno;
+    if (!hasFno) { S[key] = 'all'; continue; }
+    g.querySelectorAll('[data-scope]').forEach((b) => b.classList.toggle('on', b.dataset.scope === S[key]));
+    g.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-scope]'); if (!b) return;
+      S[key] = b.dataset.scope; savePrefs();
+      g.querySelectorAll('[data-scope]').forEach((x) => x.classList.toggle('on', x === b));
+      after();
+    });
+  }
   const tm = $('#treemap');
   tm.addEventListener('click', (e) => { const c = e.target.closest('.tm-cell'); if (c) openModal(c.dataset.sym); });
   let tmW = 0;
@@ -251,7 +267,7 @@ function renderTreemap() {
   if (!W || !S.sums.length) return;
   const H = W < 600 ? 1150 : W < 1000 ? 860 : 660;
   el.style.height = H + 'px';
-  const sums = [...S.sums].filter((s) => s.n).sort((a, b) => b.avg - a.avg);
+  const sums = heatGroups().sort((a, b) => b.avg - a.avg);
   const blocks = A.squarify(sums.map((s) => ({ value: s.n, s })), 0, 0, W, H);
   el.innerHTML = blocks.map((b) => {
     const s = b.s, hd = 22, bw = b.w - 4, bh = b.h - 4;
@@ -264,6 +280,19 @@ function renderTreemap() {
     }).join('');
     return `<div class="tm-sec" style="left:${(b.x + 2).toFixed(1)}px;top:${(b.y + 2).toFixed(1)}px;width:${bw.toFixed(1)}px;height:${bh.toFixed(1)}px"><div class="tm-head"><span>${esc(s.name)}</span><span class="${cls(s.avg)}">${esc(P(s.avg))}</span></div>${inner}</div>`;
   }).join('');
+}
+// All stocks: every sector and list except F&O (it would repeat ~200 tiles).
+// F&O only: each F&O stock once, in its home sector; stocks with no industry sector go to "Other F&O".
+function heatGroups() {
+  if (S.heatScope !== 'fno') return S.sums.filter((s, i) => s.n && !U.sectors[i].fno);
+  const groups = new Map();
+  for (const sym of fnoList()) {
+    if (!S.snaps[sym]) continue;
+    const home = isBroad(U.sectors.find((s) => s.name === primary[sym])) ? 'Other F&O' : primary[sym];
+    if (!groups.has(home)) groups.set(home, []);
+    groups.get(home).push(sym);
+  }
+  return [...groups].map(([name, syms]) => A.sectorSummary(name, syms, S.snaps));
 }
 function renderStrength(sums) {
   const mx = Math.max(0.5, ...sums.map((s) => Math.abs(s.avg)));
@@ -295,7 +324,7 @@ function buildCards() {
 }
 function updateCards(sorted) {
   const rank = new Map(sorted.map((s, k) => [s.name, k]));
-  U.sectors.forEach((s, i) => { $(`.card[data-i="${i}"]`).style.order = rank.has(s.name) ? rank.get(s.name) : 99; updateCard(i); });
+  U.sectors.forEach((s, i) => { $(`.card[data-i="${i}"]`).style.order = s.fno ? -1 : rank.has(s.name) ? rank.get(s.name) : 99; updateCard(i); });
 }
 function updateCard(i) {
   const card = $(`.card[data-i="${i}"]`), sum = S.sums[i];
@@ -419,7 +448,9 @@ function buildSwing() {
   });
 }
 function renderSwing() {
-  const sw = S.swing; if (!sw) return;
+  if (!S.swing) return;
+  const only = S.swingScope === 'fno' ? fnoList() : null;
+  const sw = only ? Object.fromEntries(Object.entries(S.swing).map(([k, l]) => [k, Array.isArray(l) ? l.filter((x) => only.has(x.sym)) : l])) : S.swing;
   const today = [...sw.bo10, ...sw.bo50].filter((x) => x.barsAgo === 0);
   const bull = (l) => l.filter((x) => x.dir > 0).length, bear = (l) => l.filter((x) => x.dir < 0).length;
   const uniq = (d) => new Set(today.filter((x) => x.dir === d).map((x) => x.sym)).size;

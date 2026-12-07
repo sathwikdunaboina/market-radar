@@ -42,6 +42,11 @@
           <button data-size="turnover" class="on">Turnover</button>
           <button data-size="move">Move</button>
         </div>
+        <div class="seg" id="heat-scope" role="group" aria-label="Stocks in the heatmap">
+          <span class="seg-l">Show</span>
+          <button data-scope="all" class="on">All stocks</button>
+          <button data-scope="fno">F&amp;O only</button>
+        </div>
         <div class="scale" aria-hidden="true"><span>−3%</span><i></i><span>+3%</span></div>
       </div>
       <div class="treemap" id="treemap"></div>
@@ -102,6 +107,12 @@
         <p class="sub">Daily-chart setups from the last five sessions, newest first.</p>
       </div>
       <div class="figs" id="swing-figs"></div>
+    </div>
+    <div class="controls">
+      <div class="seg" id="swing-scope" role="group" aria-label="Stocks to scan">
+        <button data-scope="all" class="on">All stocks</button>
+        <button data-scope="fno">F&amp;O only</button>
+      </div>
     </div>
     <div id="swing-sections"></div>
   </section>

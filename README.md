@@ -4,9 +4,9 @@ A self-hosted scanner for the Indian stock market (NSE, plus the Sensex), in the
 
 | Screen | What you get |
 |---|---|
-| **Sectors** | Heatmap of ~170 NSE stocks grouped into 15 sectors (tile size = turnover or size of move, colour = % change), sector strength ranking, most active stocks, and a sortable, searchable table per sector with LTP, % change, relative volume (RVol) and a signal arrow. Tap any stock for its daily chart. |
+| **Sectors** | Heatmap of ~240 NSE stocks, including every F&O stock, grouped into 22 sectors (tile size = turnover or size of move, colour = % change). Switch the heatmap to **F&O only** to see just the F&O stocks, each once in its sector. Also a sector strength ranking, most active stocks, and a sortable, searchable table per sector with LTP, % change, relative volume (RVol) and a signal arrow; the **F&O** table lists all F&O stocks and comes first. Tap any stock for its daily chart. |
 | **Index sentiment** | Intraday candles for Nifty 50, Bank Nifty, Fin Nifty or Sensex (1m / 3m / 5m / 15m) with VWAP and EMA 21, a buy/sell sentiment dial built from 8 indicators, and an open-interest-by-strike chart with PCR, max pain, support and resistance from the option chain (Upstox, or NSE without it). |
-| **Swing scanner** | 10-day breakouts, 50-day breakouts and a reversal radar from daily candles, as cards with sparklines and % move since the signal. |
+| **Swing scanner** | 10-day breakouts, 50-day breakouts and a reversal radar from daily candles, as cards with sparklines and % move since the signal. Filter to **F&O only** for stocks you can trade in futures and options. |
 | **Alert bot** | New 10-day and 50-day breakouts and reversals appear in the alerts panel, as browser notifications, and optionally in Telegram. |
 
 No dependencies: just Node.js 18 or newer (22 or newer for Upstox tick streaming).
@@ -91,10 +91,15 @@ The bot stays quiet on its first scan after a restart, then sends each new setup
 | `UPSTOX_ACCESS_TOKEN` | unset | Use a token you already have instead of logging in through the page |
 | `UPSTOX_TOKEN_FILE` | `.upstox-token.json` | Where the daily login is saved |
 | `UNIVERSE_FILE` | `public/universe.json` | Use a different stock list |
+| `NSE_FNO_URL` | NSE's `fo_mktlots.csv` | Where to read the F&O list; `off` skips NSE and uses Upstox's file or the built-in list |
 
 ### Change the stock list
 
 Edit `public/universe.json`. Sectors are plain lists of NSE symbols (the server adds `.NS` for Yahoo and looks up the Upstox instrument key). Each index has a `yahoo` symbol and an `upstox` instrument key. If a symbol is renamed or delisted, the page lists it in a banner so you can fix it. Index constituents change a few times a year, so check the lists against NSE now and then.
+
+The **F&O** list keeps itself current. Each morning the server reads NSE's F&O lot-size file. If NSE doesn't answer, it reads the stocks with futures from Upstox's public instruments file, which needs no login. If neither works, it uses the list in `universe.json`. The server console says which source it used (for example `[f&o] 213 stocks from NSE`). A stock newly added to F&O that is in none of the sectors still appears in the F&O table and in the heatmap's **F&O only** view, under "Other F&O"; add it to a sector in `universe.json` to place it properly.
+
+With Yahoo, every refresh fetches each stock separately: about 240 requests a minute while NSE is open. If the server console starts showing Yahoo errors such as HTTP 429, refresh less often with `REFRESH_SECONDS=120`. Upstox fetches all prices in one request.
 
 ## How the numbers are calculated
 
@@ -112,6 +117,7 @@ All of this lives in `public/js/analytics.js`, shared by the browser and the bot
 ## Data sources and limits
 
 - **NSE stocks and indices**: Upstox when you are logged in (real-time). Otherwise the Yahoo Finance chart API: free, but delayed (typically up to 15 minutes for NSE) and unofficial.
+- **F&O stock list**: NSE's lot-size file, else Upstox's instruments file, else `universe.json` (see above).
 - **Option chain**: Upstox when logged in, nearest expiry. Otherwise nseindia.com, which frequently blocks automated requests; when it does, the OI panel says so and retries. Sensex options need Upstox.
 - Exchange holidays are not modelled.
 - Without the server (for example, the hosted preview) the page runs on simulated data and labels it as such everywhere.

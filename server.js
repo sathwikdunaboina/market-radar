@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
-import { yahooChart, nseOptionChain, mapLimit } from './lib/providers.js';
+import { yahooChart, nseOptionChain, nseFnoSymbols, NSE_FNO_URL, mapLimit } from './lib/providers.js';
 import { Upstox } from './lib/upstox.js';
 import { onMarket, alertsSince } from './lib/bot.js';
 import { istDateKey, istParts, marketStatus, resample } from './public/js/analytics.js';
@@ -22,10 +22,23 @@ const CONCURRENCY = +env.CONCURRENCY || 8;
 const OPEN_REFRESH = (+env.REFRESH_SECONDS || 60) * 1000;
 const CLOSED_REFRESH = (+env.CLOSED_REFRESH_SECONDS || 900) * 1000;
 const universe = JSON.parse(readFileSync(env.UNIVERSE_FILE || path.join(PUB, 'universe.json'), 'utf8'));
-const STOCKS = [...new Set(universe.sectors.flatMap((s) => s.stocks))];
-const BROAD = ['Nifty 50', 'Sensex', 'Mid Select'];
+// Broad lists (Nifty 50, F&O, ...) overlap the industry sectors; a stock's home sector is its first industry one.
+const isBroad = (s) => !!(s.broad || s.fno) || ['Nifty 50', 'Sensex', 'Mid Select'].includes(s.name);
+const fnoGroup = universe.sectors.find((s) => s.fno);
+let STOCKS = [];
 const primary = {};
-for (const s of universe.sectors) for (const sym of s.stocks) if (!primary[sym] || BROAD.includes(primary[sym])) primary[sym] = s.name;
+function applyUniverse() {
+  STOCKS = [...new Set(universe.sectors.flatMap((s) => s.stocks))];
+  const keep = new Set(STOCKS);
+  for (const k of Object.keys(primary)) delete primary[k];
+  const home = {};
+  for (const s of universe.sectors) for (const sym of s.stocks) if (!home[sym] || (isBroad(home[sym]) && !isBroad(s))) home[sym] = s;
+  for (const [sym, s] of Object.entries(home)) primary[sym] = s.name;
+  // Forget stocks that left the list (for example, dropped from F&O).
+  for (const sym of Object.keys(market.stocks)) if (!keep.has(sym)) delete market.stocks[sym];
+  for (const k of Object.keys(keyOf)) if (k.startsWith('stocks:') && !keep.has(k.slice(7))) { delete idOf[keyOf[k]]; delete idOf['NSE_EQ:' + k.slice(7)]; delete keyOf[k]; }
+  market.body = null;
+}
 
 const up = new Upstox({
   apiKey: env.UPSTOX_API_KEY, apiSecret: env.UPSTOX_API_SECRET, accessToken: env.UPSTOX_ACCESS_TOKEN,
@@ -39,6 +52,31 @@ const up = new Upstox({
 const market = { asOf: 0, source: 'yahoo', stocks: {}, indices: {}, failed: [], fullAt: {}, histDay: {}, body: null };
 const keyOf = {}; // "stocks:RELIANCE" -> Upstox instrument key
 const idOf = {};  // instrument key (and "NSE_EQ:RELIANCE" alias) -> {kind, id}
+applyUniverse();
+
+// ---------- F&O stock list: NSE's lot file, else Upstox's instruments file, else the list in universe.json ----------
+const fno = { source: 'built-in', count: fnoGroup ? fnoGroup.stocks.length : 0, day: '' };
+async function loadFno() {
+  if (!fnoGroup) return false;
+  fno.day = istDateKey(Date.now());
+  const sources = [];
+  if (env.NSE_FNO_URL !== 'off') sources.push(['NSE', () => nseFnoSymbols(env.NSE_FNO_URL || NSE_FNO_URL)]);
+  if (env.UPSTOX_INSTRUMENTS_URL !== 'off') sources.push(['Upstox', () => up.fnoSymbols()]);
+  for (const [name, get] of sources) {
+    try {
+      const list = await get();
+      if (list.length < (+env.FNO_MIN || 100)) throw new Error(`only ${list.length} symbols, which looks wrong`);
+      const next = [...new Set(list)].sort(), prev = fnoGroup.stocks.join(',');
+      fnoGroup.stocks = next; fno.source = name; fno.count = next.length;
+      const changed = prev !== next.join(',');
+      console.log(`[f&o] ${next.length} stocks from ${name}${changed ? '' : ', unchanged'}`);
+      if (changed) applyUniverse();
+      return changed;
+    } catch (e) { console.warn(`[f&o] ${name} list unavailable: ${e.message}`); }
+  }
+  console.warn(`[f&o] using the ${fnoGroup.stocks.length} stocks in universe.json`);
+  return false;
+}
 
 function mergeDaily(old = [], fresh = []) {
   const m = new Map(old.map((c) => [istDateKey(c[0]), c]));
@@ -157,7 +195,10 @@ function tradingHours(now = Date.now()) {
 }
 async function marketLoop() {
   const t0 = Date.now();
+  // Each morning, pick up changes to the F&O list; once prices for any new stocks are in, restart the tick stream to cover them.
+  const fnoChanged = fnoGroup && fno.day !== istDateKey(t0) && istParts(t0).min >= 8 * 60 && await loadFno();
   await refreshMarket();
+  if (fnoChanged && up.ws) { up.stopStream(); streamRetryAt = 0; }
   const every = tradingHours() ? OPEN_REFRESH : CLOSED_REFRESH;
   setTimeout(marketLoop, Math.max(5000, every - (Date.now() - t0))); // start to start, so a slow fetch does not stretch the cycle
 }
@@ -239,7 +280,7 @@ async function api(req, res, url) {
   const q = url.searchParams;
   switch (url.pathname) {
     case '/api/health':
-      return send(req, res, 200, { ok: true, asOf: market.asOf, source: market.source, symbols: Object.keys(market.stocks).length, failed: market.failed.length, upstox: up.status() });
+      return send(req, res, 200, { ok: true, asOf: market.asOf, source: market.source, symbols: Object.keys(market.stocks).length, failed: market.failed.length, fno: { count: fno.count, source: fno.source }, upstox: up.status() });
     case '/api/market': {
       if (!Object.keys(market.stocks).length) return send(req, res, 503, { error: 'Market data not loaded yet.' });
       if (!market.body) {
@@ -323,7 +364,8 @@ export function start() {
     if (!env.TELEGRAM_BOT_TOKEN) console.log('Telegram alerts off: set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID to turn them on.');
   });
   if (env.NO_FETCH !== '1') {
-    marketLoop();
+    // Load the F&O list before the first price fetch (waiting at most 20 s), so the first refresh covers it.
+    Promise.race([loadFno(), new Promise((r) => setTimeout(r, 20000))]).finally(marketLoop);
     liveLoop();
   }
   return server;

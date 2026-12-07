@@ -5,9 +5,27 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { statSync, rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { decodeFeedResponse, tokenExpiry, parseCandles, parseQuotes, normalizeUpstoxChain } from '../lib/upstox.js';
+import { decodeFeedResponse, tokenExpiry, parseCandles, parseQuotes, normalizeUpstoxChain, parseInstruments } from '../lib/upstox.js';
+import { parseFnoLots } from '../lib/providers.js';
 import { istDateKey } from '../public/js/analytics.js';
-import { fakeUpstox, int, dbl, str, msg, ohlc } from './fixtures/fake-upstox.js';
+import { fakeUpstox, FNO_CSV, int, dbl, str, msg, ohlc } from './fixtures/fake-upstox.js';
+
+test('F&O list from NSE\'s lot file and from Upstox\'s instruments file', () => {
+  assert.deepEqual(parseFnoLots(FNO_CSV), ['AAA', 'BBB']);
+  assert.deepEqual(parseFnoLots('UNDERLYING,SYMBOL,DEC-26\nNIFTY 50,NIFTY,65\nMAHINDRA & MAHINDRA LTD,M&M,200\nBAJAJ AUTO LIMITED,BAJAJ-AUTO,75\n360 ONE WAM LIMITED,360ONE,500\nNIFTY NEXT 50,NIFTYNXT50,25\n'), ['M&M', 'BAJAJ-AUTO', '360ONE']);
+  const { list, fno } = parseInstruments([
+    { segment: 'NSE_EQ', instrument_type: 'EQ', trading_symbol: 'AAA', instrument_key: 'NSE_EQ|A' },
+    { segment: 'NSE_EQ', instrument_type: 'EQ', trading_symbol: 'BBB', instrument_key: 'NSE_EQ|B' },
+    { segment: 'NSE_EQ', instrument_type: 'EQ', trading_symbol: 'CCC', instrument_key: 'NSE_EQ|C' },
+    { segment: 'NSE_FO', instrument_type: 'FUT', underlying_key: 'NSE_EQ|A', instrument_key: 'NSE_FO|1' },
+    { segment: 'NSE_FO', instrument_type: 'FUT', underlying_key: 'NSE_EQ|A', instrument_key: 'NSE_FO|2' },
+    { segment: 'NSE_FO', instrument_type: 'FUT', underlying_type: 'EQUITY', underlying_symbol: 'CCC', instrument_key: 'NSE_FO|3' },
+    { segment: 'NSE_FO', instrument_type: 'FUT', underlying_key: 'NSE_INDEX|Nifty 50', instrument_key: 'NSE_FO|4' },
+    { segment: 'NSE_FO', instrument_type: 'CE', underlying_key: 'NSE_EQ|B', instrument_key: 'NSE_FO|5' },
+  ]);
+  assert.equal(list.length, 3);
+  assert.deepEqual(fno, ['AAA', 'CCC'], 'stocks with futures only; options alone and index futures do not count');
+});
 
 test('decode a V3 feed message: stock full feed, index full feed, plain LTPC', () => {
   const ltpc = (ltp, cp) => [...dbl(1, ltp), ...int(2, 1765090000123), ...int(3, 25), ...dbl(4, cp)];
@@ -81,6 +99,7 @@ test('log in through Upstox, then serve Upstox prices, candles and options', { t
   const { get, j, until, files } = startServer(t, port, {
     UPSTOX_API_KEY: 'key', UPSTOX_API_SECRET: 'sec', UPSTOX_REDIRECT_URI: `http://localhost:${port}/upstox/callback`,
     UPSTOX_API_BASE: `http://127.0.0.1:${fport}`, UPSTOX_INSTRUMENTS_URL: `http://127.0.0.1:${fport}/NSE.json.gz`,
+    NSE_FNO_URL: `http://127.0.0.1:${fport}/fo_mktlots.csv`, FNO_MIN: '1',
   });
 
   const h0 = await until(() => j('/api/health'));
@@ -106,6 +125,9 @@ test('log in through Upstox, then serve Upstox prices, candles and options', { t
   const m = await j('/api/market');
   assert.equal(m.source, 'upstox');
   assert.deepEqual(m.failed, ['ZZZ']);
+  const uni = await j('/universe.json');
+  assert.deepEqual(uni.sectors.find((s) => s.fno).stocks, ['AAA', 'BBB'], 'F&O list replaced by NSE\'s');
+  assert.deepEqual(h1.fno, { count: 2, source: 'NSE' });
   const aaa = m.stocks.AAA, last = aaa.at(-1);
   assert.equal(aaa.length, 61, '60 days of history plus today from the quote');
   assert.equal(istDateKey(last[0]), istDateKey(Date.now()));
@@ -132,6 +154,7 @@ test('stream ticks over the Upstox WebSocket feed into prices', { timeout: 60000
   const fport = fake.address().port;
   const { j, until } = startServer(t, 18767, {
     UPSTOX_ACCESS_TOKEN: 'tok-123', UPSTOX_API_BASE: `http://127.0.0.1:${fport}`, UPSTOX_INSTRUMENTS_URL: `http://127.0.0.1:${fport}/NSE.json.gz`,
+    NSE_FNO_URL: `http://127.0.0.1:${fport}/missing.csv`, FNO_MIN: '1',
   });
 
   const h = await until(async () => { const h = await j('/api/health'); return h.upstox.feed === 'stream' && h; });
@@ -139,6 +162,7 @@ test('stream ticks over the Upstox WebSocket feed into prices', { timeout: 60000
   const sub = fake.subs[0];
   assert.equal(sub.method, 'sub'); assert.equal(sub.data.mode, 'full'); assert.ok(sub.guid);
   assert.deepEqual([...sub.data.instrumentKeys].sort(), ['NSE_EQ|INE000A00001', 'NSE_EQ|INE000B00002', 'NSE_INDEX|Nifty 50']);
+  assert.deepEqual(h.fno, { count: 1, source: 'Upstox' }, 'NSE file missing, so the F&O list comes from Upstox futures');
 
   const q = await until(async () => { const q = await j('/api/quotes'); return q.stocks.AAA[4] === 250.5 && q.indices.NIFTY[4] === 26222 && q; });
   assert.equal(q.feed, 'stream'); assert.equal(q.stocks.AAA[5], 777);

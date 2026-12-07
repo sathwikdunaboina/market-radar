@@ -13,6 +13,16 @@ export const str = (f, s) => { const b = [...Buffer.from(s)]; return [...tag(f, 
 export const msg = (f, bytes) => [...tag(f, 2), ...varint(bytes.length), ...bytes];
 export const ohlc = (interval, o, h, l, c, vol) => [...str(1, interval), ...dbl(2, o), ...dbl(3, h), ...dbl(4, l), ...dbl(5, c), ...int(6, vol), ...int(7, 1765000000000)];
 
+// Shaped like NSE's fo_mktlots.csv: padded columns, index rows, a section line, then stocks.
+export const FNO_CSV = [
+  'UNDERLYING                                        ,SYMBOL    ,DEC-26    ,JAN-27    ,FEB-27    ',
+  'NIFTY 50                                          ,NIFTY     ,65        ,65        ,65        ',
+  'NIFTY BANK                                        ,BANKNIFTY ,30        ,30        ,30        ',
+  'Derivatives on Individual Securities              ,          ,          ,          ,          ',
+  'AAA LIMITED                                       ,AAA       ,500       ,500       ,500       ',
+  'BBB LIMITED                                       ,BBB       ,1200      ,1200      ,1200      ',
+].join('\r\n');
+
 export function fakeUpstox({ stream = false } = {}) {
   let calls = 0;
   const DAY = 86400000, now = Date.now(), iso = (t) => new Date(t + 330 * 60000).toISOString().replace('Z', '+05:30').replace(/\.\d+/, '');
@@ -20,10 +30,13 @@ export function fakeUpstox({ stream = false } = {}) {
     { segment: 'NSE_EQ', instrument_type: 'EQ', trading_symbol: 'AAA', instrument_key: 'NSE_EQ|INE000A00001' },
     { segment: 'NSE_EQ', instrument_type: 'EQ', trading_symbol: 'BBB', instrument_key: 'NSE_EQ|INE000B00002' },
     { segment: 'NSE_FO', instrument_type: 'CE', trading_symbol: 'AAA 100 CE', instrument_key: 'NSE_FO|1' },
+    { segment: 'NSE_FO', instrument_type: 'FUT', trading_symbol: 'AAA FUT 29 DEC 26', instrument_key: 'NSE_FO|2', underlying_key: 'NSE_EQ|INE000A00001', underlying_type: 'EQUITY', underlying_symbol: 'AAA' },
+    { segment: 'NSE_FO', instrument_type: 'FUT', trading_symbol: 'NIFTY FUT 29 DEC 26', instrument_key: 'NSE_FO|3', underlying_key: 'NSE_INDEX|Nifty 50', underlying_type: 'INDEX', underlying_symbol: 'NIFTY' },
   ]));
   const srv = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://x'), p = decodeURIComponent(url.pathname);
     const json = (s, o) => { res.writeHead(s, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
+    if (p === '/fo_mktlots.csv') { res.writeHead(200, { 'Content-Type': 'text/csv' }); return res.end(FNO_CSV); }
     if (p === '/NSE.json.gz') { res.writeHead(200, { 'Content-Type': 'application/gzip' }); return res.end(instruments); }
     if (p === '/v2/login/authorization/token') {
       let body = ''; req.on('data', (d) => (body += d));
