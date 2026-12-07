@@ -232,6 +232,34 @@ pre{overflow-x:auto;background:var(--bg);border:1px solid var(--line);border-rad
 .fine{font-size:13px}
 .scroll{overflow-x:auto}
 
+/* top picks */
+.picks{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,265px),1fr));gap:12px}
+.picks>.empty{grid-column:1/-1;background:var(--panel);border:1px solid var(--line);border-radius:12px}
+.pk{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px;display:flex;flex-direction:column;gap:10px}
+.pk.bull{box-shadow:inset 3px 0 0 var(--up)}.pk.bear{box-shadow:inset 3px 0 0 var(--down)}
+.pk-h{display:flex;align-items:flex-start;gap:10px}
+.pk-h .rank{flex:none;width:26px;height:26px;border-radius:50%;background:var(--panel2);border:1px solid var(--line);display:grid;place-items:center;font-weight:700;font-size:13px}
+.pk-h .tag{margin-left:auto}
+.pk-s{font:600 17px/1.25 "Space Grotesk",Inter,sans-serif}
+.pk-px{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.pk-lv{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:0}
+.pk-lv div{background:var(--panel2);border-radius:8px;padding:6px 8px}
+.pk-lv dt{color:var(--muted);font-size:12px}
+.pk-lv dd{margin:0;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+.pk-sc{display:flex;align-items:center;gap:10px;font-size:13px}
+.pk-sc .meter{flex:1;height:6px;border-radius:3px;background:var(--panel2);overflow:hidden}
+.pk-sc .meter i{display:block;height:100%;background:var(--accent);border-radius:3px}
+.pk-why{margin:0;padding-left:18px;font-size:13px;color:var(--muted);display:flex;flex-direction:column;gap:3px}
+.pk .btn{align-self:flex-start;margin-top:auto}
+.pk-tbl tbody tr{cursor:default}
+.pk-tbl th{padding:8px 6px}
+.pk-tbl th:last-child{text-align:left}
+.pk-tbl td.why{text-align:left;white-space:normal;color:var(--muted);min-width:16em}
+.pk-how summary{cursor:pointer;font-weight:600}
+.pk-how p,.pk-how ul{margin:0;color:var(--muted);font-size:14px;max-width:80ch}
+.pk-how ul{padding-left:18px;display:flex;flex-direction:column;gap:4px}
+.pk-how b{color:var(--ink);font-weight:600}
+
 @media (max-width:1000px){
   .head{grid-template-columns:minmax(0,1fr)}
   .figs{grid-template-columns:repeat(4,minmax(0,1fr))}

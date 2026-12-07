@@ -296,6 +296,116 @@ export function optionsSummary(chain) {
   return { pcr: totalCE ? totalPE / totalCE : NaN, totalCE, totalPE, maxPain, resistance: top('ceOI'), support: top('peOI') };
 }
 
+// Standard normal CDF (Abramowitz-Stegun 26.2.17) and Black-Scholes delta. T in years, v as a fraction (0.14 = 14%).
+export const RATE = 0.065;
+export function ncdf(x) {
+  const t = 1 / (1 + 0.2316419 * Math.abs(x)), d = 0.3989423 * Math.exp(-x * x / 2);
+  const p = d * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274))));
+  return x > 0 ? 1 - p : p;
+}
+export function bsDelta(S, K, T, v, call) {
+  if (!(S > 0 && K > 0 && T > 0 && v > 0)) return call ? (S > K ? 1 : 0) : (S < K ? -1 : 0);
+  const d1 = (Math.log(S / K) + (RATE + v * v / 2) * T) / (v * Math.sqrt(T));
+  return call ? ncdf(d1) : ncdf(d1) - 1;
+}
+
+// ---------- index option picks ----------
+// The expiry to trade: the nearest one, unless it expires today (premiums can halve in minutes on expiry day).
+export function tradeExpiry(expiries, now = Date.now()) {
+  const today = istDateKey(now), list = [...new Set(expiries || [])].filter(e => e >= today).sort();
+  return list.find(e => e > today) || list[0] || null;
+}
+const roundTick = (x) => Math.max(0.05, Math.round(x * 20) / 20);
+// What the option's own price and OI did today. Rising price on rising OI is fresh buying (long build-up).
+function buildup(ltpChg, oiChg) {
+  if (ltpChg == null || !Number.isFinite(ltpChg) || ltpChg === 0) return { fit: 0.5, text: '' };
+  if (ltpChg > 0) return oiChg > 0 ? { fit: 1, text: 'long build-up (price and OI up)' } : { fit: 0.8, text: 'short covering (price up, OI down)' };
+  return oiChg > 0 ? { fit: 0, text: 'short build-up (price down, OI up)' } : { fit: 0.3, text: 'long unwinding (price and OI down)' };
+}
+
+// Ranks index options to BUY in the direction each index's intraday sentiment points, and returns the best few.
+// Each input: { id, name, candles (5-minute, today and the prior session), sentiment: {score, label}, chain }
+// where chain is the option chain of the expiry to trade: {underlying, expiry, lot, strikes: [chainRow]}.
+// An index whose sentiment sits between -minScore and +minScore gets no pick: there is no direction to trade.
+export function optionPicks(inputs, { now = Date.now(), max = 4, perIndex = 2, minScore = 20 } = {}) {
+  const cands = [], indices = [];
+  for (const x of inputs) {
+    const ch = x.chain, score = x.sentiment ? x.sentiment.score : 0, c = x.candles || [];
+    const row = { id: x.id, name: x.name, score, label: x.sentiment ? x.sentiment.label : 'Neutral', dir: 0, why: '' };
+    indices.push(row);
+    if (!ch || !ch.strikes || !ch.strikes.length) { row.why = x.reason || 'Option chain unavailable.'; continue; }
+    if (c.length < 30) { row.why = 'Not enough intraday bars yet.'; continue; }
+    if (Math.abs(score) < minScore) { row.why = `No clear direction (sentiment between −${minScore} and +${minScore}).`; continue; }
+    const dir = score > 0 ? 1 : -1, call = dir > 0, p = call ? 'ce' : 'pe';
+    row.dir = dir;
+    const st = [...ch.strikes].sort((a, b) => a.k - b.k);
+    const spot = ch.underlying > 0 ? ch.underlying : c[c.length - 1][C];
+    let ai = 0; st.forEach((r, i) => { if (Math.abs(r.k - spot) < Math.abs(st[ai].k - spot)) ai = i; });
+    const T = Math.max(1 / (365 * 24), (Date.parse(ch.expiry + 'T15:30:00+05:30') - now) / (365 * 86400000));
+    // Risk: distance from spot to the trend ribbon's trailing stop when the ribbon agrees, else 1.5 ATR; within 1-3 ATR.
+    const n = c.length, a = atr(c, 14)[n - 1] || spot * 0.002, rb = trendRibbon(c, { len: 21, atrLen: 10, mult: 2 });
+    const rs = rb.trend[n - 1] === dir && Number.isFinite(rb.stop[n - 1]) ? Math.abs(spot - rb.stop[n - 1]) : 1.5 * a;
+    const risk = Math.min(3 * a, Math.max(a, rs));
+    // Open-interest shift near the money: put OI building faster than call OI is support (bullish), and vice versa.
+    const near = st.slice(Math.max(0, ai - 5), ai + 6);
+    const dPE = near.reduce((s, r) => s + (r.peChg || 0), 0), dCE = near.reduce((s, r) => s + (r.ceChg || 0), 0);
+    const shift = Math.abs(dPE) + Math.abs(dCE) ? (dPE - dCE) / (Math.abs(dPE) + Math.abs(dCE)) : 0;
+    const shiftFit = (1 + dir * shift) / 2;
+    const shiftText = dir * shift > 0.2 ? `${call ? 'Put' : 'Call'} OI building faster than ${call ? 'call' : 'put'} OI near the money`
+      : dir * shift < -0.2 ? `OI change near the money leans ${call ? 'bearish' : 'bullish'}` : 'OI change near the money is mixed';
+    // The nearest heavy OI wall in the trade's direction (call OI above for calls, put OI below for puts).
+    const ahead = st.filter(r => dir * (r.k - spot) > 0), wallMax = Math.max(0, ...ahead.map(r => r[p + 'OI'] || 0));
+    const wall = wallMax > 0 ? ahead.filter(r => (r[p + 'OI'] || 0) >= 0.6 * wallMax).sort((u, v) => dir * (u.k - v.k))[0] : null;
+    const roomFit = wall ? Math.min(1, Math.abs(wall.k - spot) / (2 * risk)) : 1;
+    const atmIVs = [st[ai].ceIV, st[ai].peIV].filter(v => v > 0), atmIV = atmIVs.length ? atmIVs.reduce((s, v) => s + v, 0) / atmIVs.length : null;
+    const maxVol = Math.max(0, ...st.map(r => r[p + 'Vol'] || 0)), maxOI = Math.max(0, ...st.map(r => r[p + 'OI'] || 0));
+    const trendFit = Math.min(1, Math.abs(score) / 60);
+    for (let j = -2; j <= 3; j++) { // two strikes in the money to three out of the money
+      const r = st[ai + dir * j];
+      const ltp = r && r[p + 'Ltp'];
+      if (!r || !(ltp > 0)) continue;
+      const vol = r[p + 'Vol'];
+      if (vol === 0) continue; // no trades today: the last price is stale
+      const ivPct = r[p + 'IV'] > 0 ? r[p + 'IV'] : atmIV, delta = Math.abs(bsDelta(spot, r.k, T, (ivPct || 15) / 100, call));
+      const deltaFit = 1 - Math.min(1, Math.abs(delta - 0.5) / 0.3);
+      const liq = vol != null && maxVol > 0 ? Math.log1p(vol) / Math.log1p(maxVol) : maxOI > 0 ? Math.log1p(r[p + 'OI'] || 0) / Math.log1p(maxOI) : 0.5;
+      const flow = buildup(r[p + 'LtpChg'], r[p + 'Chg']);
+      const ivFit = r[p + 'IV'] > 0 && atmIV ? Math.max(0, Math.min(1, 1 - (r[p + 'IV'] / atmIV - 1) / 0.25)) : 0.5;
+      const pts = 0.35 * trendFit + 0.15 * shiftFit + 0.15 * flow.fit + 0.1 * liq + 0.1 * deltaFit + 0.1 * roomFit + 0.05 * ivFit;
+      // Levels: the stop and target are set on the index (1 risk against, 2 risks with) and carried to the premium by delta.
+      const sl = roundTick(Math.max(ltp * 0.5, ltp - delta * risk)), target = roundTick(ltp + delta * 2 * risk);
+      const why = [
+        `${x.name} sentiment ${row.label} (${signed(score)})`,
+        shiftText,
+        flow.text ? `This ${call ? 'call' : 'put'}: ${flow.text}` : '',
+        wall ? `Next ${call ? 'resistance' : 'support'} ${fmt(wall.k, 0)} (${pctStr((wall.k / spot - 1) * 100)} away)` : `No large ${call ? 'call' : 'put'} OI ${call ? 'above' : 'below'} spot`,
+        `Delta ${delta.toFixed(2)}${r[p + 'IV'] > 0 ? `, IV ${r[p + 'IV'].toFixed(1)}%` : ''}${atmIV && r[p + 'IV'] > 0 ? ` (ATM ${atmIV.toFixed(1)}%)` : ''}`,
+      ].filter(Boolean);
+      cands.push({
+        id: x.id, name: x.name, symbol: ch.symbol || x.id, k: r.k, side: call ? 'CE' : 'PE', dir, expiry: ch.expiry, lot: ch.lot || null,
+        ltp, ltpChg: r[p + 'LtpChg'], oi: r[p + 'OI'], oiChg: r[p + 'Chg'], vol: vol == null ? null : vol, iv: r[p + 'IV'] || null, delta,
+        moneyness: j === 0 ? 'ATM' : j > 0 ? 'OTM' : 'ITM', spot, risk,
+        sl, target, idxStop: spot - dir * risk, idxTarget: spot + dir * 2 * risk,
+        score: Math.round(pts * 100), parts: { trendFit, shiftFit, flow: flow.fit, liq, deltaFit, roomFit, ivFit }, why,
+      });
+    }
+    if (!cands.some(q => q.id === x.id)) row.why = 'No liquid strike near the money.';
+  }
+  cands.sort((u, v) => v.score - u.score || Math.abs(u.delta - 0.5) - Math.abs(v.delta - 0.5)); // ties: nearer 0.5 delta first
+  const picks = [], per = {};
+  for (const q of cands) {
+    if (picks.length >= max) break;
+    if ((per[q.id] || 0) >= perIndex) continue;
+    per[q.id] = (per[q.id] || 0) + 1;
+    picks.push(q);
+  }
+  for (const row of indices) {
+    row.picks = per[row.id] || 0;
+    if (row.dir && !row.picks && !row.why) row.why = `Its best option scored ${Math.max(...cands.filter(q => q.id === row.id).map(q => q.score))}, below the top ${max}.`;
+  }
+  return { picks, indices, candidates: cands.length };
+}
+
 // ---------- treemap ----------
 // Squarified treemap. items: [{value, ...}] -> same items with x, y, w, h.
 export function squarify(items, x, y, w, h) {
@@ -339,6 +449,8 @@ export function fmt(x, d = 2) {
   const dd = ax >= 1000 ? Math.min(d, 2) : ax >= 1 ? d : ax >= 0.01 ? 4 : 6;
   return x.toLocaleString('en-IN', { minimumFractionDigits: dd, maximumFractionDigits: dd });
 }
+// A whole score with its sign: +42, −17, 0.
+export const signed = (n) => (n > 0 ? '+' : n < 0 ? '−' : '') + Math.abs(n);
 export function pctStr(x, d = 2) {
   if (!Number.isFinite(x)) return '–';
   return (x > 0 ? '+' : x < 0 ? '−' : '') + Math.abs(x).toFixed(d) + '%';

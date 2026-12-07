@@ -14,6 +14,7 @@
   <a class="brand" href="#sectors" aria-label="Market Radar home"><svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><circle cx="13" cy="13" r="11" fill="none" stroke="var(--accent)" stroke-width="2"/><circle cx="13" cy="13" r="6" fill="none" stroke="var(--accent)" stroke-width="1.5" opacity=".6"/><path d="M13 13 L21 6" stroke="var(--up)" stroke-width="2.5" stroke-linecap="round"/><circle cx="13" cy="13" r="2" fill="var(--ink)"/></svg><span>Market Radar</span></a>
   <nav class="tabs" id="tabs" aria-label="Views">
     <a href="#sectors" data-v="sectors">Sectors</a>
+    <a href="#picks" data-v="picks">Top picks</a>
     <a href="#sentiment" data-v="sentiment">Index sentiment</a>
     <a href="#swing" data-v="swing">Swing scanner</a>
     <a href="#chain" data-v="chain">Option chain</a>
@@ -64,6 +65,36 @@
     </div>
     <div class="ph lone"><h2>Sector tables</h2><span class="note">Sorted by relative volume. Tap a column to sort, a row for the chart.</span></div>
     <div class="cards" id="sec-cards"></div>
+  </section>
+
+  <section class="view" id="v-picks" hidden>
+    <div class="head">
+      <div>
+        <h1 id="pk-title">Top index options</h1>
+        <p class="sub">Up to four index options to buy right now, ranked from each index's 5-minute trend and its option chain. Recalculated every minute.</p>
+      </div>
+      <div class="figs" id="pk-figs"></div>
+    </div>
+    <div class="picks" id="pk-list"><p class="empty">Reading the index option chains…</p></div>
+    <div class="panel">
+      <div class="ph"><h2>Index read</h2><span class="note">An index gets picks only when its sentiment is beyond ±20, and at most two.</span></div>
+      <div class="scroll"><table class="tbl pk-tbl" id="pk-idx"></table></div>
+    </div>
+    <details class="panel pk-how">
+      <summary>How picks are chosen</summary>
+      <p>Direction comes from the index sentiment score (the same signals as the Index sentiment screen, on 5-minute candles): calls when it is +20 or more, puts at −20 or less. For that side, the strikes from two in the money to three out of the money are scored out of 100:</p>
+      <ul>
+        <li><b>Trend strength, 35:</b> full marks at a sentiment of ±60.</li>
+        <li><b>OI shift near the money, 15:</b> put OI building faster than call OI favours calls, and the reverse favours puts.</li>
+        <li><b>The option's own build-up, 15:</b> price and OI both rising (fresh buying) scores highest, short covering next; price falling on rising OI scores zero.</li>
+        <li><b>Liquidity, 10:</b> today's volume against the busiest strike. Strikes with no trades today are skipped.</li>
+        <li><b>Delta, 10:</b> best near 0.5, falling to nothing at 0.2 or 0.8.</li>
+        <li><b>Room to move, 10:</b> distance to the next heavy OI wall (call OI above for calls, put OI below for puts), against the target.</li>
+        <li><b>IV, 5:</b> no more expensive than the at-the-money strike.</li>
+      </ul>
+      <p>The stop is set on the index: the trend ribbon's trailing stop when it agrees with the trade, otherwise 1.5 ATR, kept between 1 and 3 ATR of 5-minute candles. The target is twice that distance the other way. Both are carried to the option's price by its delta, and the option stop is never more than half the premium. On an expiry day, the next expiry is used instead.</p>
+    </details>
+    <p class="note fine">A mechanical screen for research, not investment advice. Option buyers can lose the whole premium quickly. Check the live price, the spread and your own risk before any trade.</p>
   </section>
 
   <section class="view" id="v-sentiment" hidden>
@@ -153,6 +184,7 @@
       <dt>10 and 50-day breakout</dt><dd>A daily close above the highest high (or below the lowest low) of the previous 10 or 50 sessions, the first such close in a run.</dd>
       <dt>Reversal</dt><dd>RSI(14) below 32 in the prior three sessions, then a green candle closing above the previous high (bullish); the mirror image above 68 (bearish).</dd>
       <dt>Sentiment dial</dt><dd>Average vote of price vs VWAP, EMA 9 vs 21, RSI 14, MACD histogram, trend ribbon, move since open, member breadth and put-call ratio. Above +60 strong buy, +20 buy, −20 to +20 neutral.</dd>
+      <dt>Top picks</dt><dd>Index options scored out of 100 for trend strength, OI shift, the option's own build-up, liquidity, delta, room to the next OI wall and IV. The full rules are on the Top picks screen.</dd>
       <dt>Trend ribbon</dt><dd>EMA of close with a trailing stop at an ATR(10) multiple. It only moves in the trend's direction; a close through it reverses the trend.</dd>
     </dl>
   </details>

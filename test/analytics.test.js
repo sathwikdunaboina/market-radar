@@ -163,3 +163,69 @@ test('normalize NSE option chain (legacy and v3 field names)', () => {
   const v3 = { records: { underlyingValue: 26100, data: [{ strikePrice: 26000, expiryDates: '11-Dec-2026', CE: { openInterest: 7 }, PE: { openInterest: 9 } }] } };
   assert.equal(normalizeChain('NIFTY', v3, '11-Dec-2026').strikes[0].peOI, 9);
 });
+
+// ---------- top index option picks ----------
+const ISTD = (iso) => Date.parse(iso + 'T04:30:00Z'); // 10:00 IST on that date
+const fiveMin = (n, from, to, t0 = Date.UTC(2026, 11, 7, 3, 45)) => Array.from({ length: n }, (_, i) => {
+  const c = from + ((to - from) * i) / (n - 1) + Math.sin(i) * 4;
+  return [t0 + i * 300000, c - 2, c + 6, c - 6, c, 1000];
+});
+// A chain around spot: OI peaks at spot+3 strikes (calls) and spot-3 strikes (puts); calls gaining, puts falling today.
+function mkChain(spot, step, { expiry = '2026-12-15', zeroVol = [] } = {}) {
+  const atm = Math.round(spot / step) * step, strikes = [];
+  for (let i = -10; i <= 10; i++) {
+    const k = atm + i * step, ce = Math.max(1, spot - k + 80 - i * 5), pe = Math.max(1, k - spot + 80 + i * 5);
+    strikes.push(A.chainRow(k,
+      { oi: 1e5 * Math.exp(-(((i - 3) / 4) ** 2)), chg: 2e4, vol: zeroVol.includes(k) ? 0 : 5e5 * Math.exp(-((i / 5) ** 2)), ltp: ce, ltpChg: 12, iv: 13 + Math.abs(i) * 0.3 },
+      { oi: 1e5 * Math.exp(-(((i + 3) / 4) ** 2)), chg: 1e4, vol: 4e5 * Math.exp(-((i / 5) ** 2)), ltp: pe, ltpChg: -9, iv: 14 + Math.abs(i) * 0.3 }));
+  }
+  return { symbol: 'X', underlying: spot, expiry, expiries: [expiry], lot: 75, strikes };
+}
+const now = ISTD('2026-12-07');
+
+test('trade expiry skips an option that expires today', () => {
+  assert.equal(A.tradeExpiry(['2026-12-07', '2026-12-14', '2026-12-28'], now), '2026-12-14');
+  assert.equal(A.tradeExpiry(['2026-12-28', '2026-12-14'], now), '2026-12-14');
+  assert.equal(A.tradeExpiry(['2026-12-07'], now), '2026-12-07'); // nothing later listed: keep it
+  assert.equal(A.tradeExpiry(['2026-11-30'], now), null);
+  assert.equal(A.signed(-41), '−41'); assert.equal(A.signed(7), '+7'); assert.equal(A.signed(0), '0');
+});
+
+test('black-scholes delta: about 0.5 at the money, puts are calls minus one', () => {
+  const c = A.bsDelta(26000, 26000, 7 / 365, 0.13, true), p = A.bsDelta(26000, 26000, 7 / 365, 0.13, false);
+  assert.ok(c > 0.5 && c < 0.56, String(c));
+  assert.ok(Math.abs(c - 1 - p) < 1e-9);
+  assert.ok(A.bsDelta(26000, 26500, 7 / 365, 0.13, true) < 0.2);
+  assert.equal(A.bsDelta(26000, 25000, 0, 0.13, true), 1); // expired in the money
+});
+
+test('option picks: calls in an uptrend, puts in a downtrend, nothing when neutral', () => {
+  const up = { id: 'NIFTY', name: 'Nifty 50', candles: fiveMin(80, 25800, 26020), sentiment: { score: 55, label: 'Buy' }, chain: mkChain(26020, 50, { zeroVol: [26050] }) };
+  const dn = { id: 'BANKNIFTY', name: 'Bank Nifty', candles: fiveMin(80, 59600, 59180), sentiment: { score: -70, label: 'Strong sell' }, chain: mkChain(59180, 100) };
+  const flat = { id: 'FINNIFTY', name: 'Fin Nifty', candles: fiveMin(80, 27600, 27610), sentiment: { score: 8, label: 'Neutral' }, chain: mkChain(27610, 50) };
+  const gone = { id: 'SENSEX', name: 'Sensex', candles: fiveMin(80, 85000, 85300), sentiment: { score: 40, label: 'Buy' }, chain: null, reason: 'Log in to Upstox.' };
+  const r = A.optionPicks([up, dn, flat, gone], { now });
+  assert.equal(r.picks.length, 4);
+  assert.deepEqual(r.picks.map((q) => q.score), [...r.picks.map((q) => q.score)].sort((a, b) => b - a), 'sorted by score');
+  for (const id of ['NIFTY', 'BANKNIFTY']) assert.equal(r.picks.filter((q) => q.id === id).length, 2, 'two per index');
+  for (const q of r.picks) {
+    const ch = q.id === 'NIFTY' ? up.chain : dn.chain, step = q.id === 'NIFTY' ? 50 : 100;
+    assert.equal(q.side, q.id === 'NIFTY' ? 'CE' : 'PE');
+    assert.ok(q.sl < q.ltp && q.ltp < q.target, `${q.id} ${q.k}: ${q.sl} < ${q.ltp} < ${q.target}`);
+    assert.ok(q.sl >= q.ltp * 0.5 - 0.05, 'stop never more than half the premium');
+    assert.ok(q.dir * (q.idxTarget - q.spot) > 0 && q.dir * (q.spot - q.idxStop) > 0, 'index levels on the right sides');
+    assert.ok(Math.abs(q.k - ch.underlying) <= 3.5 * step, 'near the money');
+    assert.ok(q.score >= 0 && q.score <= 100 && q.why.length >= 3);
+    assert.equal(q.lot, 75);
+  }
+  assert.ok(!r.picks.some((q) => q.id === 'NIFTY' && q.k === 26050), 'a strike with no trades today is skipped');
+  const row = (id) => r.indices.find((x) => x.id === id);
+  assert.equal(row('FINNIFTY').picks, 0); assert.match(row('FINNIFTY').why, /No clear direction/);
+  assert.equal(row('SENSEX').picks, 0); assert.equal(row('SENSEX').why, 'Log in to Upstox.');
+  assert.match(r.picks.find((q) => q.id === 'NIFTY').why[0], /^Nifty 50 sentiment Buy \(\+55\)$/);
+  assert.match(r.picks.find((q) => q.id === 'NIFTY').why.join(' '), /long build-up/);
+  // The test puts fall in price on rising OI (writers adding): scored as short build-up, against the trade.
+  const bn = r.picks.find((q) => q.id === 'BANKNIFTY');
+  assert.match(bn.why.join(' '), /short build-up/); assert.equal(bn.parts.flow, 0);
+  assert.match(bn.why.join(' '), /Call OI building faster than put OI/);
+});

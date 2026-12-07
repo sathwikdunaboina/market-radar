@@ -1,6 +1,6 @@
 // Simulated market data with the same shapes as the live API, used when no live feed is reachable.
 // Deterministic per day; a simulated session clock advances one market minute every 4 seconds so the page moves.
-import { istParts, istDateKey, marketStatus, SESSION_OPEN, chainRow } from './analytics.js';
+import { istParts, istDateKey, marketStatus, SESSION_OPEN, chainRow, ncdf, RATE } from './analytics.js';
 
 const DAY = 86400000, IST = 330 * 60000, SESSION_MIN = 375;
 const loaded = Date.now();
@@ -146,13 +146,8 @@ export function indexCandles(universe, id, sessions = 1) {
 }
 
 // ---------- option chains (Black-Scholes prices on an IV smile) ----------
-function ncdf(x) { // Abramowitz-Stegun 26.2.17
-  const t = 1 / (1 + 0.2316419 * Math.abs(x)), d = 0.3989423 * Math.exp(-x * x / 2);
-  const p = d * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274))));
-  return x > 0 ? 1 - p : p;
-}
 function bs(S, K, T, v, call) {
-  const r = 0.065, sq = v * Math.sqrt(T), d1 = (Math.log(S / K) + (r + v * v / 2) * T) / sq, d2 = d1 - sq;
+  const r = RATE, sq = v * Math.sqrt(T), d1 = (Math.log(S / K) + (r + v * v / 2) * T) / sq, d2 = d1 - sq;
   return call ? S * ncdf(d1) - K * Math.exp(-r * T) * ncdf(d2) : K * Math.exp(-r * T) * ncdf(-d2) - S * ncdf(-d1);
 }
 const tick = (x) => Math.max(0.05, Math.round(x * 20) / 20);
