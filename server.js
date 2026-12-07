@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Market Radar server: fetches live NSE and crypto data, caches it, serves the web app and runs the alert bot.
-// No dependencies; needs Node.js 18+.
+// Market Radar server: fetches market data, caches it, serves the web app and runs the alert bot.
+// Sources: Upstox (real-time, after you log in) or Yahoo Finance (delayed) for NSE; Binance for crypto.
+// No dependencies; needs Node.js 18+ (22+ for Upstox tick streaming).
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
@@ -8,36 +9,49 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { yahooChart, binanceKlines, nseOptionChain, mapLimit } from './lib/providers.js';
+import { Upstox } from './lib/upstox.js';
 import { onMarket, scanCrypto, alertsSince } from './lib/bot.js';
 import { istDateKey, marketStatus, resample } from './public/js/analytics.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUB = path.join(ROOT, 'public');
-const PORT = +process.env.PORT || 8080;
-const HOST = process.env.HOST || '127.0.0.1';
-const CONCURRENCY = +process.env.CONCURRENCY || 8;
-const OPEN_REFRESH = (+process.env.REFRESH_SECONDS || 60) * 1000;
-const universe = JSON.parse(readFileSync(path.join(PUB, 'universe.json'), 'utf8'));
+const env = process.env;
+const PORT = +env.PORT || 8080;
+const HOST = env.HOST || '127.0.0.1';
+const CONCURRENCY = +env.CONCURRENCY || 8;
+const OPEN_REFRESH = (+env.REFRESH_SECONDS || 60) * 1000;
+const universe = JSON.parse(readFileSync(env.UNIVERSE_FILE || path.join(PUB, 'universe.json'), 'utf8'));
 const STOCKS = [...new Set(universe.sectors.flatMap((s) => s.stocks))];
 const BROAD = ['Nifty 50', 'Sensex', 'Mid Select'];
 const primary = {};
 for (const s of universe.sectors) for (const sym of s.stocks) if (!primary[sym] || BROAD.includes(primary[sym])) primary[sym] = s.name;
 
+const up = new Upstox({
+  apiKey: env.UPSTOX_API_KEY, apiSecret: env.UPSTOX_API_SECRET, accessToken: env.UPSTOX_ACCESS_TOKEN,
+  redirectUri: env.UPSTOX_REDIRECT_URI || `http://localhost:${PORT}/upstox/callback`,
+  base: env.UPSTOX_API_BASE, instrumentsUrl: env.UPSTOX_INSTRUMENTS_URL,
+  tokenFile: env.UPSTOX_TOKEN_FILE || path.join(ROOT, '.upstox-token.json'),
+  cacheFile: env.UPSTOX_INSTRUMENTS_CACHE || path.join(ROOT, '.upstox-instruments.json'),
+});
+
 // ---------- daily market data ----------
-const market = { asOf: 0, stocks: {}, indices: {}, failed: [], fullAt: {}, body: null };
+const market = { asOf: 0, source: 'yahoo', stocks: {}, indices: {}, failed: [], fullAt: {}, histDay: {}, body: null };
+const keyOf = {}; // "stocks:RELIANCE" -> Upstox instrument key
+const idOf = {};  // instrument key (and "NSE_EQ:RELIANCE" alias) -> {kind, id}
 
 function mergeDaily(old = [], fresh = []) {
   const m = new Map(old.map((c) => [istDateKey(c[0]), c]));
   for (const c of fresh) m.set(istDateKey(c[0]), c);
   return [...m.values()].sort((a, b) => a[0] - b[0]).slice(-130);
 }
-async function fetchDaily(ysym, old) {
+
+// Yahoo: full 6-month history every 6 hours, otherwise the last 5 days.
+async function fetchYahooDaily(ysym, old) {
   const full = !old || !old.length || Date.now() - (market.fullAt[ysym] || 0) > 6 * 3600e3;
   const { meta, candles } = await yahooChart(ysym, { range: full ? '6mo' : '5d', interval: '1d' });
   if (!candles.length) throw new Error('no candles');
   if (full) market.fullAt[ysym] = Date.now();
   const merged = mergeDaily(full ? [] : old, candles);
-  // Yahoo's quote fields are fresher than the daily bar during the session.
   const last = merged[merged.length - 1], px = meta.regularMarketPrice;
   if (Number.isFinite(px) && meta.regularMarketTime && istDateKey(meta.regularMarketTime * 1000) === istDateKey(last[0])) {
     last[4] = px; last[2] = Math.max(last[2], px, meta.regularMarketDayHigh || 0); last[3] = Math.min(last[3], px, meta.regularMarketDayLow || Infinity);
@@ -45,24 +59,123 @@ async function fetchDaily(ysym, old) {
   }
   return merged;
 }
-const yahooOf = (sym) => sym + '.NS';
-
-async function refreshMarket() {
-  const t0 = Date.now(), failed = [];
-  const jobs = [...STOCKS.map((id) => ({ kind: 'stocks', id, y: yahooOf(id) })), ...universe.indices.map((ix) => ({ kind: 'indices', id: ix.id, y: ix.yahoo }))];
+async function refreshFromYahoo(failed) {
+  if (env.YAHOO === 'off') return 0;
+  const jobs = [...STOCKS.map((id) => ({ kind: 'stocks', id, y: id + '.NS' })), ...universe.indices.map((ix) => ({ kind: 'indices', id: ix.id, y: ix.yahoo }))];
+  if (market.source !== 'yahoo') { market.fullAt = {}; market.source = 'yahoo'; }
   await mapLimit(jobs, CONCURRENCY, async (j) => {
-    try { market[j.kind][j.id] = await fetchDaily(j.y, market[j.kind][j.id]); }
+    try { market[j.kind][j.id] = await fetchYahooDaily(j.y, market[j.kind][j.id]); }
     catch (e) { failed.push(j.id); if (!market.failed.includes(j.id)) console.warn(`[yahoo] ${j.y}: ${e.message}`); }
   });
-  market.failed = failed; market.asOf = Date.now(); market.body = null;
-  const ok = jobs.length - failed.length;
-  console.log(`[market] ${ok}/${jobs.length} symbols in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
-  if (ok) onMarket(market.stocks, primary);
+  return jobs.length;
+}
+
+// Upstox: instrument keys and daily history once a day, then live quotes on top.
+async function resolveUpstoxKeys(failed) {
+  const map = await up.instruments();
+  for (const sym of STOCKS) {
+    const key = map.get(sym);
+    if (!key) { failed.push(sym); continue; }
+    keyOf['stocks:' + sym] = key; idOf[key] = idOf['NSE_EQ:' + sym] = { kind: 'stocks', id: sym };
+  }
+  for (const ix of universe.indices) {
+    if (!ix.upstox) continue;
+    keyOf['indices:' + ix.id] = ix.upstox;
+    idOf[ix.upstox] = idOf[ix.upstox.replace('|', ':')] = { kind: 'indices', id: ix.id };
+  }
+}
+const upstoxKeys = () => Object.values(keyOf);
+async function refreshFromUpstox(failed) {
+  await resolveUpstoxKeys(failed);
+  const today = istDateKey(Date.now()), entries = Object.entries(keyOf);
+  if (market.source !== 'upstox') { market.histDay = {}; market.source = 'upstox'; }
+  await mapLimit(entries.filter(([k]) => market.histDay[k] !== today), 4, async ([k, key]) => {
+    const [kind, id] = k.split(':');
+    try {
+      const c = await up.daily(key);
+      if (!c.length) throw new Error('no candles');
+      const old = market[kind][id] || [];
+      market[kind][id] = mergeDaily(c, old.filter((x) => istDateKey(x[0]) === today));
+      market.histDay[k] = today;
+    } catch (e) { failed.push(id); console.warn(`[upstox] ${id}: ${e.message}`); }
+  });
+  applyQuotes(await up.quotes(upstoxKeys()));
+  return STOCKS.length + universe.indices.filter((ix) => ix.upstox).length;
+}
+
+// Put a live quote into the symbol's daily candles: update today's bar, or open a new one.
+function applyQuote(kind, id, q) {
+  const c = market[kind][id];
+  if (!c || !c.length || !Number.isFinite(q.ltp)) return;
+  const t = q.t || Date.now(), last = c[c.length - 1];
+  const bar = (base) => {
+    const b = base ? [...base] : [t, q.open || q.ltp, q.ltp, q.ltp, q.ltp, 0];
+    if (Number.isFinite(q.open) && q.open > 0) b[1] = q.open;
+    b[2] = Math.max(b[2], q.ltp, Number.isFinite(q.high) ? q.high : 0);
+    b[3] = Math.min(b[3], q.ltp, Number.isFinite(q.low) && q.low > 0 ? q.low : Infinity);
+    b[4] = q.ltp;
+    if (Number.isFinite(q.vol) && q.vol > 0) b[5] = q.vol;
+    return b;
+  };
+  if (istDateKey(last[0]) === istDateKey(t)) c[c.length - 1] = bar(last);
+  else if (t > last[0]) { c.push(bar(null)); if (c.length > 130) c.shift(); }
+  market.body = null;
+}
+function applyQuotes(map) {
+  for (const [key, q] of map) { const ref = idOf[key]; if (ref) applyQuote(ref.kind, ref.id, q); }
+  market.asOf = Date.now();
+}
+function onFeed(key, f) {
+  const ref = idOf[key];
+  if (!ref) return;
+  const d = f.day || {};
+  applyQuote(ref.kind, ref.id, { ltp: f.ltp, open: d.open, high: d.high, low: d.low, vol: f.vtt || d.vol, t: f.ltt || Date.now() });
+  market.asOf = Date.now();
+}
+
+let refreshing = null;
+function refreshMarket() {
+  refreshing ||= (async () => {
+    const t0 = Date.now(), failed = [];
+    let total;
+    if (up.ready) {
+      try { total = await refreshFromUpstox(failed); }
+      catch (e) { console.warn(`[upstox] ${e.message}; using Yahoo this round`); failed.length = 0; total = await refreshFromYahoo(failed); }
+    } else total = await refreshFromYahoo(failed);
+    market.failed = [...new Set(failed)]; market.asOf = Date.now(); market.body = null;
+    const ok = Object.keys(market.stocks).length;
+    console.log(`[market] ${market.source}: ${total - market.failed.length}/${total} symbols in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+    if (ok) onMarket(market.stocks, primary);
+  })().catch((e) => console.error('[market]', e)).finally(() => { refreshing = null; });
+  return refreshing;
 }
 async function marketLoop() {
-  try { await refreshMarket(); } catch (e) { console.error('[market]', e); }
+  await refreshMarket();
   const st = marketStatus();
   setTimeout(marketLoop, st.open ? OPEN_REFRESH : st.preOpen ? 5 * 60000 : 15 * 60000);
+}
+
+// Real-time loop for Upstox: keep the tick stream up; poll quotes when it is down or silent.
+let streamRetryAt = 0, lastPoll = 0;
+async function liveLoop() {
+  try {
+    if (up.ready && upstoxKeys().length && market.source === 'upstox') {
+      const st = marketStatus(), now = Date.now();
+      if (!up.ws && now > streamRetryAt) {
+        streamRetryAt = now + 60000;
+        up.startStream(upstoxKeys(), onFeed).catch((e) => { up.feed = 'poll'; console.warn(`[upstox] stream: ${e.message}`); });
+      }
+      if (up.ws && up.feed === 'stream' && st.open && now - Math.max(up.lastTick, up.streamStartedAt) > 60000) {
+        console.warn('[upstox] no ticks for 60s, polling quotes instead');
+        up.stopStream(); up.feed = 'poll'; streamRetryAt = now + 5 * 60000;
+      }
+      if (up.feed !== 'stream' && now - lastPoll > (st.open ? 3000 : 60000)) {
+        lastPoll = now;
+        applyQuotes(await up.quotes(upstoxKeys()));
+      }
+    } else if (!up.ready && up.ws) up.stopStream();
+  } catch (e) { console.warn(`[upstox] ${e.message}`); }
+  setTimeout(liveLoop, 3000);
 }
 
 // ---------- small TTL cache for on-demand endpoints ----------
@@ -82,7 +195,7 @@ const YH_CX = { '5m': ['5m', '5d'], '15m': ['15m', '5d'], '1h': ['60m', '1mo'], 
 async function cryptoKlines(id, tf, limit) {
   return cached(`cx:${id}:${tf}:${limit}`, 15000, async () => {
     try { return { candles: await binanceKlines(id, tf, limit), source: 'binance' }; }
-    catch (e) {
+    catch {
       const coin = universe.crypto.find((x) => x.id === id);
       const [iv, range] = YH_CX[tf];
       let { candles } = await yahooChart(coin.yahoo, { range, interval: iv });
@@ -90,6 +203,28 @@ async function cryptoKlines(id, tf, limit) {
       return { candles: candles.slice(-limit), source: 'yahoo' };
     }
   });
+}
+async function intradayCandles(id, interval) {
+  const mins = { '1m': 1, '3m': 3, '5m': 5, '15m': 15 }[interval];
+  const ix = universe.indices.find((x) => x.id === id);
+  const key = ix ? ix.upstox : keyOf['stocks:' + id];
+  if (up.ready && key) {
+    try { return { candles: await cached(`u:${key}:${mins}`, 5000, () => up.intraday(key, mins)), source: 'upstox' }; }
+    catch (e) { console.warn(`[upstox] candles ${id}: ${e.message}`); }
+  }
+  const ysym = ix ? ix.yahoo : STOCKS.includes(id) ? id + '.NS' : null;
+  if (!ysym) throw Object.assign(new Error('unknown symbol'), { status: 404 });
+  const yi = interval === '3m' ? '1m' : interval;
+  const { candles } = await cached(`y:${ysym}:${yi}`, 20000, () => yahooChart(ysym, { range: '5d', interval: yi }));
+  return { candles: interval === '3m' ? resample(candles, 3) : candles, source: 'yahoo' };
+}
+async function optionChain(ix) {
+  if (up.ready && ix.upstox) {
+    try { return { ...(await cached(`uo:${ix.id}`, 15000, () => up.optionChain(ix.upstox, ix.nse || ix.id))), source: 'upstox' }; }
+    catch (e) { console.warn(`[upstox] options ${ix.id}: ${e.message}`); }
+  }
+  if (!ix.nse) throw Object.assign(new Error(`${ix.name} options trade on BSE. Log in to Upstox to see them.`), { status: 404 });
+  return { ...(await cached(`o:${ix.nse}`, 60000, () => nseOptionChain(ix.nse))), source: 'nse' };
 }
 
 // ---------- HTTP ----------
@@ -101,28 +236,34 @@ function send(req, res, status, obj) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...(gz ? { 'Content-Encoding': 'gzip' } : {}) });
   res.end(gz ? zlib.gzipSync(body) : body);
 }
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+function page(res, status, title, text) {
+  res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(`<!DOCTYPE html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><body style="font:16px/1.5 system-ui,sans-serif;background:#0e1116;color:#e8edf3;max-width:640px;margin:10vh auto;padding:0 20px"><h1 style="font-size:26px">${esc(title)}</h1><p>${esc(text)}</p><p><a style="color:#4c8dff" href="/">Back to Market Radar</a></p>`);
+}
 
 async function api(req, res, url) {
   const q = url.searchParams;
   switch (url.pathname) {
     case '/api/health':
-      return send(req, res, 200, { ok: true, asOf: market.asOf, symbols: Object.keys(market.stocks).length, failed: market.failed.length });
+      return send(req, res, 200, { ok: true, asOf: market.asOf, source: market.source, symbols: Object.keys(market.stocks).length, failed: market.failed.length, upstox: up.status() });
     case '/api/market': {
-      if (!Object.keys(market.stocks).length) return send(req, res, 503, { error: 'Market data not loaded yet (or Yahoo unreachable).' });
+      if (!Object.keys(market.stocks).length) return send(req, res, 503, { error: 'Market data not loaded yet.' });
       if (!market.body) {
         const pick = (o) => Object.fromEntries(Object.entries(o).map(([k, c]) => [k, round(c.slice(-90))]));
-        market.body = Buffer.from(JSON.stringify({ asOf: market.asOf, source: 'yahoo', failed: market.failed, stocks: pick(market.stocks), indices: pick(market.indices) }));
+        market.body = Buffer.from(JSON.stringify({ asOf: market.asOf, source: market.source, failed: market.failed, stocks: pick(market.stocks), indices: pick(market.indices) }));
       }
       return send(req, res, 200, market.body);
     }
+    case '/api/quotes': { // today's bar for every symbol, for fast polling by the page
+      const last = (o) => Object.fromEntries(Object.entries(o).map(([k, c]) => [k, round(c.slice(-1))[0]]));
+      return send(req, res, 200, { asOf: market.asOf, source: market.source, feed: up.status().feed, stocks: last(market.stocks), indices: last(market.indices) });
+    }
     case '/api/candles': {
       const id = q.get('symbol') || 'NIFTY', interval = q.get('interval') || '5m';
-      if (!['1m', '5m', '15m'].includes(interval)) return send(req, res, 400, { error: 'interval must be 1m, 5m or 15m' });
-      const ix = universe.indices.find((x) => x.id === id);
-      const ysym = ix ? ix.yahoo : STOCKS.includes(id) ? yahooOf(id) : null;
-      if (!ysym) return send(req, res, 404, { error: 'unknown symbol' });
-      const { candles } = await cached(`c:${ysym}:${interval}`, 20000, () => yahooChart(ysym, { range: '5d', interval }));
-      return send(req, res, 200, { symbol: id, interval, candles: round(candles) });
+      if (!['1m', '3m', '5m', '15m'].includes(interval)) return send(req, res, 400, { error: 'interval must be 1m, 3m, 5m or 15m' });
+      const r = await intradayCandles(id, interval);
+      return send(req, res, 200, { symbol: id, interval, source: r.source, candles: round(r.candles) });
     }
     case '/api/crypto/klines': {
       const id = q.get('symbol'), tf = q.get('interval') || '15m', limit = Math.min(1000, Math.max(50, +q.get('limit') || 300));
@@ -131,14 +272,34 @@ async function api(req, res, url) {
     }
     case '/api/options': {
       const ix = universe.indices.find((x) => x.id === q.get('symbol'));
-      if (!ix || !ix.nse) return send(req, res, 404, { error: 'no option chain for this index' });
-      return send(req, res, 200, await cached(`o:${ix.nse}`, 60000, () => nseOptionChain(ix.nse)));
+      if (!ix || ix.tickerOnly) return send(req, res, 404, { error: 'No option chain for this index.' });
+      return send(req, res, 200, await optionChain(ix));
     }
     case '/api/alerts':
       return send(req, res, 200, { alerts: alertsSince(+q.get('since') || 0) });
     default:
       return send(req, res, 404, { error: 'not found' });
   }
+}
+
+async function upstoxRoute(req, res, url) {
+  if (url.pathname === '/upstox/login') {
+    if (!up.canLogin) return page(res, 400, 'Upstox is not set up', 'Set UPSTOX_API_KEY and UPSTOX_API_SECRET (see the README), restart the server, then open this page again.');
+    res.writeHead(302, { Location: up.loginUrl(), 'Cache-Control': 'no-store' });
+    return res.end();
+  }
+  if (url.pathname === '/upstox/callback') {
+    const code = url.searchParams.get('code');
+    if (!code) return page(res, 400, 'Upstox login was not completed', url.searchParams.get('error_description') || 'Upstox did not send an authorization code.');
+    try { await up.exchange(code, url.searchParams.get('state')); }
+    catch (e) { return page(res, 400, 'Upstox login failed', e.message); }
+    console.log(`[upstox] logged in${up.user ? ' as ' + up.user : ''}; session valid until ${new Date(up.expiresAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST`);
+    streamRetryAt = 0;
+    refreshMarket();
+    res.writeHead(302, { Location: '/#sectors', 'Cache-Control': 'no-store' });
+    return res.end();
+  }
+  res.writeHead(404); res.end();
 }
 
 async function serveStatic(req, res, url) {
@@ -156,25 +317,31 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   try {
     if (url.pathname.startsWith('/api/')) await api(req, res, url);
+    else if (url.pathname.startsWith('/upstox/')) await upstoxRoute(req, res, url);
+    else if (url.pathname === '/universe.json') send(req, res, 200, universe); // the page must see the same list as the server (UNIVERSE_FILE)
     else await serveStatic(req, res, url);
   } catch (e) {
     console.warn(`[api] ${url.pathname}: ${e.message}`);
-    if (!res.headersSent) send(req, res, 502, { error: e.message });
+    if (!res.headersSent) send(req, res, e.status || 502, { error: e.message });
   }
 });
 
 export function start() {
   server.listen(PORT, HOST, () => {
     console.log(`Market Radar on http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}  (${STOCKS.length} stocks, ${universe.indices.length} indices)`);
-    if (!process.env.TELEGRAM_BOT_TOKEN) console.log('Telegram alerts off: set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID to turn them on.');
+    if (up.ready) console.log(`Upstox: logged in${up.user ? ' as ' + up.user : ''}, real-time data on.`);
+    else if (up.canLogin) console.log(`Upstox: open http://localhost:${PORT}/upstox/login to log in for real-time data.`);
+    else console.log('Upstox: not set up, using delayed Yahoo prices. See README to connect.');
+    if (!env.TELEGRAM_BOT_TOKEN) console.log('Telegram alerts off: set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID to turn them on.');
   });
-  if (process.env.NO_FETCH !== '1') {
+  if (env.NO_FETCH !== '1') {
     marketLoop();
-    const coins = (process.env.ALERT_CRYPTO ? process.env.ALERT_CRYPTO.split(',') : universe.crypto.map((c) => c.id)).map((id) => universe.crypto.find((c) => c.id === id.trim())).filter(Boolean);
-    const tf = process.env.ALERT_TF || '15m';
-    const opts = { len: +process.env.ALERT_LEN || 21, atrLen: 10, mult: +process.env.ALERT_MULT || 1.5 };
+    liveLoop();
+    const coins = (env.ALERT_CRYPTO ? env.ALERT_CRYPTO.split(',') : universe.crypto.map((c) => c.id)).map((id) => universe.crypto.find((c) => c.id === id.trim())).filter(Boolean);
+    const tf = env.ALERT_TF || '15m';
+    const opts = { len: +env.ALERT_LEN || 21, atrLen: 10, mult: +env.ALERT_MULT || 1.5 };
     const loop = async () => { await scanCrypto((id, t, l) => cryptoKlines(id, t, l).then((r) => r.candles), coins, tf, opts); setTimeout(loop, 60000); };
-    loop();
+    if (env.NO_CRYPTO !== '1') loop();
   }
   return server;
 }

@@ -163,9 +163,10 @@
     <pre><code>cd market-radar
 node server.js
 # open http://localhost:8080</code></pre>
+    <p>For real-time prices, connect Upstox: create an app at account.upstox.com/developer/apps with the redirect URL <code>http://localhost:8080/upstox/callback</code>, put its API key and secret in <code>.env</code> (see <code>.env.example</code>), start with <code>node --env-file=.env server.js</code>, then open <code>http://localhost:8080/upstox/login</code>. Log in once each trading day.</p>
     <p>Optional Telegram alerts: set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID before starting.</p>
   </details>
-  <p class="fine">Screens and signals are rule-based filters for research, not investment advice. Exchange data from Yahoo is delayed. NSE holidays are not modelled.</p>
+  <p class="fine">Screens and signals are rule-based filters for research, not investment advice. Prices from Yahoo are delayed; prices from Upstox are real-time. NSE holidays are not modelled.</p>
 </footer>
 
 <aside class="drawer" id="drawer" hidden aria-label="Alerts">

@@ -1,4 +1,4 @@
-import { init, state, getMarket, getIndexCandles, getOptions, getCrypto, getServerAlerts } from './data.js';
+import { init, state, getMarket, getIndexCandles, getOptions, getCrypto, getServerAlerts, refreshHealth, getQuotes } from './data.js';
 import * as A from './analytics.js';
 import { CandleChart, gaugeSVG, sparkSVG } from './charts.js';
 import { simMinute } from './demo.js';
@@ -58,7 +58,11 @@ async function boot() {
   setInterval(refreshView, state.live ? 20000 : 5000);
   setInterval(refreshBoard, state.live ? 60000 : 15000);
   refreshBoard();
-  if (state.live) { pollServerAlerts(); setInterval(pollServerAlerts, 30000); }
+  if (state.live) {
+    pollServerAlerts(); setInterval(pollServerAlerts, 30000);
+    setInterval(pollQuotes, 2000);
+    setInterval(async () => { await refreshHealth(); renderStatus(); }, 30000);
+  }
 }
 
 function buildStatic() {
@@ -156,14 +160,24 @@ function renderStatus() {
   if (m.source === 'demo') {
     pill.className = 'pill demo'; pill.textContent = 'Demo data';
     banner.hidden = false;
-    banner.innerHTML = state.live
-      ? 'The server is running but Yahoo Finance did not answer, so these prices are simulated. The server keeps retrying; check its console for errors.'
-      : 'Prices on this page are simulated so you can try every screen. <button class="btn" data-howto>Get live data</button>';
+    const u = (state.health && state.health.upstox) || {};
+    banner.innerHTML = !state.live
+      ? 'Prices on this page are simulated so you can try every screen. <button class="btn" data-howto>Get live data</button>'
+      : u.connected
+        ? 'Logged in to Upstox. Loading prices; simulated data shows until they arrive.'
+        : `The server is running but Yahoo Finance did not answer, so these prices are simulated. The server keeps retrying; check its console for errors.${u.canLogin ? ' <a class="btn" href="upstox/login">Log in to Upstox</a> for real-time data instead.' : ''}`;
   } else {
-    const st = A.marketStatus();
-    pill.className = 'pill live'; pill.textContent = st.open ? 'Live, NSE open' : 'Live, NSE closed';
-    banner.hidden = !(m.failed && m.failed.length);
-    if (m.failed && m.failed.length) banner.textContent = `${m.failed.length} symbols did not load from Yahoo: ${m.failed.slice(0, 8).join(', ')}${m.failed.length > 8 ? '…' : ''}. Check their names in universe.json.`;
+    const st = A.marketStatus(), u = (state.health && state.health.upstox) || {};
+    const viaUpstox = m.source === 'upstox';
+    pill.className = 'pill live';
+    pill.textContent = viaUpstox ? (u.feed === 'stream' ? 'Upstox, streaming' : 'Upstox, live') : st.open ? 'Yahoo, delayed' : 'Live, NSE closed';
+    pill.title = viaUpstox ? `Real-time from Upstox${u.user ? ' (' + u.user + ')' : ''}` : 'Yahoo Finance prices are delayed up to about 15 minutes';
+    const parts = [];
+    if (!viaUpstox && u.canLogin && !u.connected) parts.push(`${u.error ? esc(u.error) + ' ' : ''}Prices are from Yahoo and delayed. <a class="btn" href="upstox/login">Log in to Upstox</a> for real-time data.`);
+    else if (viaUpstox && u.error) parts.push(esc(u.error));
+    if (m.failed && m.failed.length) parts.push(`${m.failed.length} ${m.failed.length === 1 ? 'symbol' : 'symbols'} did not load from ${viaUpstox ? 'Upstox' : 'Yahoo'}: ${esc(m.failed.slice(0, 8).join(', '))}${m.failed.length > 8 ? '…' : ''}. Check their names in universe.json.`);
+    banner.hidden = !parts.length;
+    banner.innerHTML = parts.join('<br>');
   }
 }
 function renderTape() {
@@ -178,20 +192,51 @@ function renderTape() {
   $('#tape').innerHTML = items.join('');
 }
 
+// Real-time: while Upstox is connected, pull today's bar for every symbol every 2 seconds.
+const pollQuotes = once('quotes', async () => {
+  const u = state.health && state.health.upstox;
+  if (!u || !u.connected || !S.market || S.market.source !== 'upstox') return;
+  const q = await getQuotes();
+  let changed = false;
+  for (const kind of ['stocks', 'indices']) {
+    for (const [id, bar] of Object.entries(q[kind] || {})) {
+      const c = S.market[kind][id];
+      if (!c || !c.length || !bar) continue;
+      const last = c[c.length - 1];
+      if (A.istDateKey(last[0]) === A.istDateKey(bar[0])) { if (last[4] !== bar[4] || last[5] !== bar[5] || last[2] !== bar[2] || last[3] !== bar[3]) { c[c.length - 1] = bar; changed = true; } }
+      else if (bar[0] > last[0]) { c.push(bar); changed = true; }
+    }
+  }
+  if (state.health.upstox.feed !== q.feed) { state.health.upstox.feed = q.feed; renderStatus(); }
+  if (!changed) return;
+  S.market.asOf = q.asOf || Date.now();
+  S.snaps = A.snapshots(S.market.stocks);
+  S.idxSnaps = A.snapshots(S.market.indices);
+  S.sums = U.sectors.map((s) => A.sectorSummary(s.name, s.stocks, S.snaps));
+  renderTape();
+  if (S.view === 'sectors') renderSectors();
+  if (S.modalSym) renderModal(false);
+  const ib = q.indices && q.indices[S.idx], ic = S.idxCandles;
+  if (S.view === 'sentiment' && ib && ic && ic.length) { // move the forming intraday candle with the live price
+    const k = ic[ic.length - 1];
+    if (A.istDateKey(k[0]) === A.istDateKey(ib[0])) { k[4] = ib[4]; k[2] = Math.max(k[2], ib[4]); k[3] = Math.min(k[3], ib[4]); S.idxChart.draw(); }
+  }
+});
+
 // ---------------- sectors ----------------
 function renderSectors() {
   const sums = [...S.sums].filter((s) => s.n).sort((a, b) => b.avg - a.avg);
   if (!sums.length) return;
   const top = sums[0], bot = sums[sums.length - 1];
-  $('#sec-title').textContent = `${top.name} leads at ${P(top.avg)}, ${bot.name} lags at ${P(bot.avg)}`;
+  $('#sec-title').textContent = sums.length > 1 ? `${top.name} leads at ${P(top.avg)}, ${bot.name} lags at ${P(bot.avg)}` : `${top.name} ${P(top.avg)}`;
   const all = Object.values(S.snaps).sort((a, b) => b.pct - a.pct);
   const up = all.filter((s) => s.pct > 0).length, dn = all.filter((s) => s.pct < 0).length;
   const n = S.idxSnaps.NIFTY, g = all[0], l = all[all.length - 1];
   $('#sec-figs').innerHTML = [
     n ? fig('Nifty 50', F(n.price), P(n.pct), cls(n.pct)) : '',
     fig('Breadth', `${up} : ${dn}`, `${Math.round((up / (all.length || 1)) * 100)}% of ${all.length} advancing`, up >= dn ? 'up' : 'down'),
-    g ? fig('Top gainer', g.sym, P(g.pct), 'up') : '',
-    l ? fig('Top loser', l.sym, P(l.pct), 'down') : '',
+    g ? fig(g.pct > 0 ? 'Top gainer' : 'Strongest', g.sym, P(g.pct), cls(g.pct)) : '',
+    l && l !== g ? fig(l.pct < 0 ? 'Top loser' : 'Weakest', l.sym, P(l.pct), cls(l.pct)) : '',
   ].join('');
   renderTreemap(); renderStrength(sums); renderActive(); updateCards(sums);
 }
@@ -291,8 +336,8 @@ function renderModal(fresh) {
 // ---------------- sentiment ----------------
 const refreshSentiment = once('sent', async () => {
   const ix = U.indices.find((x) => x.id === S.idx) || U.indices[0];
-  const optP = ix.nse ? getOptions(ix.id) : Promise.resolve({ unavailable: true, reason: 'Sensex options trade on BSE. This app reads the NSE option chain only.' });
-  const [{ candles, source }, opt] = await Promise.all([getIndexCandles(ix.id, S.idxTf), optP]);
+  const [{ candles, source }, opt] = await Promise.all([getIndexCandles(ix.id, S.idxTf), getOptions(ix.id)]);
+  S.idxCandles = candles;
   const os = opt && !opt.unavailable ? A.optionsSummary(opt) : null;
   const sec = S.sums.find((s) => s.name === ix.breadth);
   const sent = A.sentiment(candles, { breadth: sec ? { up: sec.up, down: sec.down } : null, options: os });
@@ -322,7 +367,7 @@ const refreshSentiment = once('sent', async () => {
 function srcTag(sel, source) {
   const el = $(sel);
   el.className = 'src ' + (source === 'demo' ? 'demo' : 'live');
-  el.textContent = source === 'demo' ? 'Simulated' : source === 'binance' ? 'Binance' : source === 'yahoo' ? 'Yahoo' : 'Live';
+  el.textContent = { demo: 'Simulated', binance: 'Binance', yahoo: 'Yahoo, delayed', upstox: 'Upstox', nse: 'NSE' }[source] || 'Live';
 }
 function renderOI(opt, os, ix) {
   if (!opt || opt.unavailable) {

@@ -5,12 +5,14 @@ A self-hosted market scanner for Indian stocks and crypto, in the spirit of the 
 | Screen | What you get |
 |---|---|
 | **Sectors** | Heatmap of ~170 NSE stocks grouped into 15 sectors (tile size = turnover or size of move, colour = % change), sector strength ranking, most active stocks, and a sortable, searchable table per sector with LTP, % change, relative volume (RVol) and a signal arrow. Tap any stock for its daily chart. |
-| **Index sentiment** | Intraday candles for Nifty 50, Bank Nifty, Fin Nifty or Sensex (1m / 3m / 5m / 15m) with VWAP and EMA 21, a buy/sell sentiment dial built from 8 indicators, and an open-interest-by-strike chart with PCR, max pain, support and resistance from the NSE option chain. |
+| **Index sentiment** | Intraday candles for Nifty 50, Bank Nifty, Fin Nifty or Sensex (1m / 3m / 5m / 15m) with VWAP and EMA 21, a buy/sell sentiment dial built from 8 indicators, and an open-interest-by-strike chart with PCR, max pain, support and resistance from the option chain (Upstox, or NSE without it). |
 | **Swing scanner** | 10-day breakouts, 50-day breakouts and a reversal radar from daily candles, as cards with sparklines and % move since the signal. |
 | **Crypto signals** | BTC, ETH, SOL, BNB, XRP, DOGE on 5m to 1d with a trend-ribbon indicator (EMA + ATR trailing stop), buy/sell markers, the current trade, recent signals with hypothetical results, win rate, and a signal board for all coins. |
 | **Alert bot** | New breakouts, reversals and crypto trend flips appear in the alerts panel, as browser notifications, and optionally in Telegram. |
 
-No dependencies: just Node.js 18 or newer.
+No dependencies: just Node.js 18 or newer (22 or newer for Upstox tick streaming).
+
+Prices come from Yahoo Finance (free, delayed) until you [connect Upstox](#real-time-data-from-upstox), which switches the whole app to real-time data.
 
 ## Run it
 
@@ -20,6 +22,35 @@ node server.js
 ```
 
 Open <http://localhost:8080>. The first load fetches every symbol from Yahoo Finance and takes 10 to 30 seconds; until then the page shows simulated data with a yellow banner.
+
+### Real-time data from Upstox
+
+With an Upstox account, Market Radar streams live ticks over Upstox's market-data WebSocket and uses Upstox for daily and intraday candles and the option chain (Sensex options included). The page shows **Upstox, streaming** in the top-right corner when this is working.
+
+1. Sign in at the [Upstox developer apps page](https://account.upstox.com/developer/apps) and create an app. Set its **Redirect URL** to exactly `http://localhost:8080/upstox/callback`.
+2. Copy `.env.example` to `.env` and fill in the app's **API key** and **API secret**:
+
+   ```bash
+   cp .env.example .env      # then edit .env
+   node --env-file=.env server.js
+   ```
+
+   (`--env-file` needs Node 20.6 or newer. On older Node, set `UPSTOX_API_KEY` and `UPSTOX_API_SECRET` in the shell instead.)
+3. Open <http://localhost:8080/upstox/login> **on the computer running the server** (or use the **Log in to Upstox** button in the page's banner) and log in to Upstox. You land back on the app with real-time data.
+
+Upstox access tokens expire at about 3:30 AM IST every day, so log in once each trading day. The server keeps the token in `.upstox-token.json` (readable only by you, ignored by git), so restarting the server does not log you out. If the token expires or Upstox rejects it, the app falls back to Yahoo and shows the login button again.
+
+How it stays live:
+
+- **Ticks**: one WebSocket subscription for every stock and index in `universe.json` (Node 22+). The page picks up new prices every 2 seconds.
+- **If the stream drops** or goes quiet for a minute while NSE is open, the server polls Upstox quotes every 3 seconds and retries the stream after 5 minutes. On Node 18 to 21 it polls all the time, which is still real-time to within a few seconds.
+- **Candles**: 200 days of daily history once a day, plus intraday 1m / 3m / 5m / 15m candles from Upstox.
+
+Notes:
+
+- The access token can also place orders on your account. Market Radar only calls market-data endpoints. Never share the token file.
+- If you open the app from another device (`HOST=0.0.0.0`), log in from the server computer, or set `UPSTOX_REDIRECT_URI` to the address you use (for example `http://192.168.1.20:8080/upstox/callback`) and add that exact URL to your Upstox app.
+- Symbols that Upstox does not recognise are listed in the page's banner. Stock names are matched to Upstox instrument keys using Upstox's daily NSE instruments file.
 
 ### Open it on your phone
 
@@ -56,10 +87,15 @@ The bot stays quiet on its first scan after a restart, then sends each new setup
 | `ALERT_TF` | 15m | Bot timeframe: 5m, 15m, 1h, 4h, 1d |
 | `ALERT_LEN` / `ALERT_MULT` | 21 / 1.5 | Trend-ribbon EMA length and ATR multiple for the bot |
 | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | unset | Turn on Telegram alerts |
+| `UPSTOX_API_KEY` / `UPSTOX_API_SECRET` | unset | Your Upstox app's credentials; turns on the Upstox login |
+| `UPSTOX_REDIRECT_URI` | `http://localhost:PORT/upstox/callback` | Must match the Redirect URL in your Upstox app |
+| `UPSTOX_ACCESS_TOKEN` | unset | Use a token you already have instead of logging in through the page |
+| `UPSTOX_TOKEN_FILE` | `.upstox-token.json` | Where the daily login is saved |
+| `UNIVERSE_FILE` | `public/universe.json` | Use a different stock list |
 
 ### Change the stock list
 
-Edit `public/universe.json`. Sectors are plain lists of NSE symbols (the server adds `.NS` for Yahoo). If a symbol is renamed or delisted, the page lists it in a banner so you can fix it. Index constituents change a few times a year, so check the lists against NSE now and then.
+Edit `public/universe.json`. Sectors are plain lists of NSE symbols (the server adds `.NS` for Yahoo and looks up the Upstox instrument key). Each index has a `yahoo` symbol and an `upstox` instrument key. If a symbol is renamed or delisted, the page lists it in a banner so you can fix it. Index constituents change a few times a year, so check the lists against NSE now and then.
 
 ## How the numbers are calculated
 
@@ -76,9 +112,9 @@ All of this lives in `public/js/analytics.js`, shared by the browser and the bot
 
 ## Data sources and limits
 
-- **NSE stocks and indices**: Yahoo Finance chart API. Free, but delayed (typically up to 15 minutes for NSE) and unofficial. For real-time ticks, swap `lib/providers.js` to your broker's market-data API (Upstox, Zerodha Kite, Angel One SmartAPI and others offer one).
+- **NSE stocks and indices**: Upstox when you are logged in (real-time). Otherwise the Yahoo Finance chart API: free, but delayed (typically up to 15 minutes for NSE) and unofficial.
 - **Crypto**: Binance public market data (falls back to Yahoo).
-- **Option chain**: nseindia.com. NSE frequently blocks automated requests; when it does, the OI panel says so and retries.
+- **Option chain**: Upstox when logged in, nearest expiry. Otherwise nseindia.com, which frequently blocks automated requests; when it does, the OI panel says so and retries. Sensex options need Upstox.
 - Exchange holidays are not modelled.
 - Without the server (for example, the hosted preview) the page runs on simulated data and labels it as such everywhere.
 
@@ -87,6 +123,7 @@ All of this lives in `public/js/analytics.js`, shared by the browser and the bot
 ```
 server.js            HTTP server, caching, refresh loop, bot scheduling
 lib/providers.js     Yahoo, Binance and NSE fetchers
+lib/upstox.js        Upstox login, candles, quotes, option chain and tick stream
 lib/bot.js           Alert detection and Telegram sender
 public/index.html    The app
 public/js/app.js     Screens and interaction

@@ -1,0 +1,147 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { statSync, rmSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { decodeFeedResponse, tokenExpiry, parseCandles, parseQuotes, normalizeUpstoxChain } from '../lib/upstox.js';
+import { istDateKey } from '../public/js/analytics.js';
+import { fakeUpstox, int, dbl, str, msg, ohlc } from './fixtures/fake-upstox.js';
+
+test('decode a V3 feed message: stock full feed, index full feed, plain LTPC', () => {
+  const ltpc = (ltp, cp) => [...dbl(1, ltp), ...int(2, 1765090000123), ...int(3, 25), ...dbl(4, cp)];
+  const stock = msg(2, [ // Feed.fullFeed
+    ...msg(1, [ // FullFeed.marketFF
+      ...msg(1, ltpc(1234.5, 1200)),
+      ...msg(2, msg(1, [...int(1, 10), ...dbl(2, 1234), ...int(3, 5), ...dbl(4, 1235)])), // marketLevel, skipped
+      ...msg(4, [...msg(1, ohlc('1d', 1210, 1240, 1205, 1234.5, 999)), ...msg(1, ohlc('I1', 1, 2, 0.5, 1.5, 7))]),
+      ...dbl(5, 1222.2), ...int(6, 123456), ...dbl(7, 0), ...int(16, 1), // atp, vtt, oi, casEligible
+    ]),
+  ]);
+  const index = msg(2, msg(2, [...msg(1, ltpc(26000.5, 25900)), ...msg(2, msg(1, ohlc('1d', 25950, 26050, 25900, 26000.5, 0)))]));
+  const plain = msg(1, ltpc(5.5, 5));
+  const entry = (k, v) => msg(2, [...str(1, k), ...msg(2, v)]);
+  const bytes = Uint8Array.from([...int(1, 1), ...entry('NSE_EQ|INE002A01018', stock), ...entry('NSE_INDEX|Nifty 50', index), ...entry('NSE_EQ|X', plain), ...int(3, 1765090001000), ...msg(4, msg(1, [...str(1, 'NSE_EQ'), ...int(2, 2)]))]);
+  const d = decodeFeedResponse(bytes);
+  assert.equal(d.type, 1);
+  assert.equal(d.ts, 1765090001000);
+  const s = d.feeds['NSE_EQ|INE002A01018'];
+  assert.equal(s.ltp, 1234.5); assert.equal(s.cp, 1200); assert.equal(s.ltt, 1765090000123); assert.equal(s.vtt, 123456);
+  assert.deepEqual([s.day.open, s.day.high, s.day.low, s.day.close, s.day.vol], [1210, 1240, 1205, 1234.5, 999]);
+  const ix = d.feeds['NSE_INDEX|Nifty 50'];
+  assert.equal(ix.ltp, 26000.5); assert.equal(ix.day.high, 26050);
+  assert.equal(d.feeds['NSE_EQ|X'].ltp, 5.5);
+});
+
+test('token expires at 03:30 IST the next morning', () => {
+  const at = Date.parse('2026-12-07T10:00:00+05:30');
+  assert.equal(new Date(tokenExpiry(at)).toISOString(), new Date('2026-12-08T03:30:00+05:30').toISOString());
+  const early = Date.parse('2026-12-08T02:00:00+05:30');
+  assert.equal(tokenExpiry(early), Date.parse('2026-12-08T03:30:00+05:30'));
+});
+
+test('parse candles, quotes and option chain responses', () => {
+  const c = parseCandles({ status: 'success', data: { candles: [['2026-12-05T00:00:00+05:30', 10, 12, 9, 11, 100, 0], ['2026-12-04T00:00:00+05:30', 9, 10, 8, 9.5, 50, 0]] } });
+  assert.equal(c.length, 2); assert.ok(c[0][0] < c[1][0]); assert.deepEqual(c[1].slice(1), [10, 12, 9, 11, 100]);
+  const q = parseQuotes({ status: 'success', data: { 'NSE_EQ:AAA': { instrument_token: 'NSE_EQ|INE1', last_price: 101, ohlc: { open: 99, high: 102, low: 98, close: 101 }, volume: 5000, net_change: 1, last_trade_time: '1765090000000' } } });
+  assert.equal(q.get('NSE_EQ|INE1').prevClose, 100);
+  assert.equal(q.get('NSE_EQ:AAA').ltp, 101);
+  assert.equal(q.get('NSE_EQ|INE1').t, 1765090000000);
+  const oc = normalizeUpstoxChain('NIFTY', { data: [
+    { expiry: '2026-12-08', strike_price: 26100, underlying_spot_price: 26020, call_options: { market_data: { oi: 300, prev_oi: 250 } }, put_options: { market_data: { oi: 100, prev_oi: 120 } } },
+    { expiry: '2026-12-08', strike_price: 26000, underlying_spot_price: 26020, call_options: { market_data: { oi: 200 } }, put_options: { market_data: { oi: 400, prev_oi: 300 } } },
+  ] });
+  assert.equal(oc.expiry, '2026-12-08'); assert.equal(oc.underlying, 26020);
+  assert.deepEqual(oc.strikes.map((s) => [s.k, s.ceOI, s.peOI, s.ceChg, s.peChg]), [[26000, 200, 400, 0, 100], [26100, 300, 100, 50, -20]]);
+});
+
+// ---- end to end: our server against a fake Upstox ----
+const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+function startServer(t, port, env) {
+  const tmp = (name) => path.join(os.tmpdir(), `mr-${name}-${process.pid}-${port}.json`);
+  const files = { UPSTOX_TOKEN_FILE: tmp('token'), UPSTOX_INSTRUMENTS_CACHE: tmp('instruments') };
+  const child = spawn(process.execPath, ['server.js'], {
+    cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, PORT: String(port), YAHOO: 'off', NO_CRYPTO: '1', UNIVERSE_FILE: path.join(ROOT, 'test/fixtures/universe.json'), UPSTOX_ACCESS_TOKEN: '', ...files, ...env },
+  });
+  const srv = { log: '', files, base: `http://127.0.0.1:${port}` };
+  child.stdout.on('data', (d) => (srv.log += d)); child.stderr.on('data', (d) => (srv.log += d));
+  t.after(() => { child.kill(); for (const f of Object.values(files)) rmSync(f, { force: true }); });
+  srv.get = (p, o) => fetch(srv.base + p, o);
+  srv.j = async (p) => (await srv.get(p)).json();
+  srv.until = async (fn, ms = 15000) => { const t0 = Date.now(); for (;;) { const v = await fn().catch(() => null); if (v) return v; if (Date.now() - t0 > ms) throw new Error('timed out; server log:\n' + srv.log); await new Promise((r) => setTimeout(r, 200)); } };
+  return srv;
+}
+
+test('log in through Upstox, then serve Upstox prices, candles and options', { timeout: 60000 }, async (t) => {
+  const fake = await fakeUpstox();
+  t.after(() => fake.close());
+  const fport = fake.address().port, port = 18766;
+  const { get, j, until, files } = startServer(t, port, {
+    UPSTOX_API_KEY: 'key', UPSTOX_API_SECRET: 'sec', UPSTOX_REDIRECT_URI: `http://localhost:${port}/upstox/callback`,
+    UPSTOX_API_BASE: `http://127.0.0.1:${fport}`, UPSTOX_INSTRUMENTS_URL: `http://127.0.0.1:${fport}/NSE.json.gz`,
+  });
+
+  const h0 = await until(() => j('/api/health'));
+  assert.equal(h0.upstox.canLogin, true); assert.equal(h0.upstox.connected, false);
+
+  const login = await get('/upstox/login', { redirect: 'manual' });
+  assert.equal(login.status, 302);
+  const dialog = new URL(login.headers.get('location'));
+  assert.equal(dialog.origin + dialog.pathname, `http://127.0.0.1:${fport}/v2/login/authorization/dialog`);
+  assert.equal(dialog.searchParams.get('client_id'), 'key');
+  assert.equal(dialog.searchParams.get('redirect_uri'), `http://localhost:${port}/upstox/callback`);
+  const state = dialog.searchParams.get('state');
+  assert.ok(state);
+
+  assert.equal((await get(`/upstox/callback?code=good&state=forged`, { redirect: 'manual' })).status, 400);
+  const cb = await get(`/upstox/callback?code=good&state=${state}`, { redirect: 'manual' });
+  assert.equal(cb.status, 302); assert.equal(cb.headers.get('location'), '/#sectors');
+  assert.equal(statSync(files.UPSTOX_TOKEN_FILE).mode & 0o777, 0o600);
+
+  const h1 = await until(async () => { const h = await j('/api/health'); return h.source === 'upstox' && h.symbols === 2 && h; });
+  assert.equal(h1.upstox.connected, true); assert.equal(h1.upstox.user, 'Test User');
+
+  const m = await j('/api/market');
+  assert.equal(m.source, 'upstox');
+  assert.deepEqual(m.failed, ['ZZZ']);
+  const aaa = m.stocks.AAA, last = aaa.at(-1);
+  assert.equal(aaa.length, 61, '60 days of history plus today from the quote');
+  assert.equal(istDateKey(last[0]), istDateKey(Date.now()));
+  assert.ok(last[4] > 110 && last[5] === 4321);
+  assert.equal(m.indices.NIFTY.at(-1)[4], 26100);
+
+  const q = await j('/api/quotes');
+  assert.equal(q.source, 'upstox'); assert.equal(q.stocks.BBB[5], 4321);
+
+  const c = await j('/api/candles?symbol=NIFTY&interval=3m');
+  assert.equal(c.source, 'upstox'); assert.equal(c.candles.length, 3);
+
+  const o = await j('/api/options?symbol=NIFTY');
+  assert.equal(o.source, 'upstox'); assert.equal(o.strikes.length, 3); assert.equal(o.underlying, 26100);
+
+  // The feed URL refuses connections, so the server must fall back to polling quotes.
+  const h2 = await until(async () => { const h = await j('/api/health'); return h.upstox.feed === 'poll' && h; });
+  assert.equal(h2.upstox.connected, true);
+});
+
+test('stream ticks over the Upstox WebSocket feed into prices', { timeout: 60000 }, async (t) => {
+  const fake = await fakeUpstox({ stream: true });
+  t.after(() => fake.close());
+  const fport = fake.address().port;
+  const { j, until } = startServer(t, 18767, {
+    UPSTOX_ACCESS_TOKEN: 'tok-123', UPSTOX_API_BASE: `http://127.0.0.1:${fport}`, UPSTOX_INSTRUMENTS_URL: `http://127.0.0.1:${fport}/NSE.json.gz`,
+  });
+
+  const h = await until(async () => { const h = await j('/api/health'); return h.upstox.feed === 'stream' && h; });
+  assert.equal(h.source, 'upstox');
+  const sub = fake.subs[0];
+  assert.equal(sub.method, 'sub'); assert.equal(sub.data.mode, 'full'); assert.ok(sub.guid);
+  assert.deepEqual([...sub.data.instrumentKeys].sort(), ['NSE_EQ|INE000A00001', 'NSE_EQ|INE000B00002', 'NSE_INDEX|Nifty 50']);
+
+  const q = await until(async () => { const q = await j('/api/quotes'); return q.stocks.AAA[4] === 250.5 && q.indices.NIFTY[4] === 26222 && q; });
+  assert.equal(q.feed, 'stream'); assert.equal(q.stocks.AAA[5], 777);
+  const m = await j('/api/market');
+  assert.equal(m.stocks.BBB.at(-1)[4], 250.5, 'cached market body is refreshed by ticks');
+});

@@ -2,12 +2,15 @@
 import * as demo from './demo.js';
 import { lastSession, resample } from './analytics.js';
 
-export const state = { live: false, universe: null };
+export const state = { live: false, universe: null, health: null };
 let directBinance = true; // browser -> Binance public data, works when the page is served from a normal origin
 
 async function api(path) {
   const r = await fetch(path, { cache: 'no-store' });
-  if (!r.ok) throw new Error(`${path}: HTTP ${r.status}`);
+  if (!r.ok) {
+    const j = await r.json().catch(() => ({}));
+    throw new Error(j.error || `${path}: HTTP ${r.status}`);
+  }
   return r.json();
 }
 
@@ -15,10 +18,17 @@ export async function init() {
   state.universe = await (await fetch('universe.json')).json();
   try {
     const r = await fetch('api/health', { cache: 'no-store' });
-    if (r.ok && (r.headers.get('content-type') || '').includes('json')) state.live = !!(await r.json()).ok;
+    if (r.ok && (r.headers.get('content-type') || '').includes('json')) { state.health = await r.json(); state.live = !!state.health.ok; }
   } catch { state.live = false; }
   return state.universe;
 }
+export async function refreshHealth() {
+  if (!state.live) return null;
+  try { state.health = await api('api/health'); } catch { /* keep the last known status */ }
+  return state.health;
+}
+// Today's bar for every symbol; cheap enough to poll every couple of seconds while Upstox streams.
+export const getQuotes = () => api('api/quotes');
 
 export async function getMarket() {
   if (state.live) {
@@ -35,10 +45,9 @@ export async function getIndexCandles(id, tf) {
   const sessions = tf === '15m' ? 3 : 2; // the prior session gives indicators enough history at the open
   if (state.live) {
     try {
-      const j = await api(`api/candles?symbol=${encodeURIComponent(id)}&interval=${tf === '3m' ? '1m' : tf}`);
-      let c = lastSession(j.candles || [], sessions);
-      if (tf === '3m') c = resample(c, 3);
-      if (c.length) return { candles: c, source: 'live' };
+      const j = await api(`api/candles?symbol=${encodeURIComponent(id)}&interval=${tf}`);
+      const c = lastSession(j.candles || [], sessions);
+      if (c.length) return { candles: c, source: j.source || 'live' };
     } catch (e) { console.warn(e); }
   }
   let c = demo.indexCandles(state.universe, id, sessions);
@@ -48,12 +57,12 @@ export async function getIndexCandles(id, tf) {
 
 export async function getOptions(id) {
   if (state.live) {
-    try { const j = await api(`api/options?symbol=${encodeURIComponent(id)}`); if (j && j.strikes && j.strikes.length) return { ...j, source: 'live' }; }
-    catch (e) { return { unavailable: true, reason: 'NSE did not return the option chain (it often blocks scripted requests). Retrying next refresh.' }; }
+    try { const j = await api(`api/options?symbol=${encodeURIComponent(id)}`); if (j && j.strikes && j.strikes.length) return { ...j, source: j.source || 'live' }; }
+    catch (e) { return { unavailable: true, reason: /HTTP 5\d\d|fetch|NSE|blocked|HTTP 4\d\d:/.test(e.message) ? 'The option chain did not load (NSE often blocks scripted requests; Upstox gives it reliably). Retrying next refresh.' : e.message }; }
     return { unavailable: true, reason: 'No option chain for this index.' };
   }
   const d = demo.optionChain(state.universe, id);
-  return d || { unavailable: true, reason: 'Options are not tracked for this index.' };
+  return d || { unavailable: true, reason: 'Sensex options trade on BSE. With the server running and Upstox connected they appear here.' };
 }
 
 export async function getCrypto(symbol, tf, limit = 300) {
