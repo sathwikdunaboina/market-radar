@@ -1,0 +1,34 @@
+{
+  "indices": [
+    {"id": "NIFTY", "name": "Nifty 50", "yahoo": "^NSEI", "nse": "NIFTY", "breadth": "Nifty 50", "step": 50, "demo": 26150},
+    {"id": "BANKNIFTY", "name": "Bank Nifty", "yahoo": "^NSEBANK", "nse": "BANKNIFTY", "breadth": "Bank", "step": 100, "demo": 59200},
+    {"id": "FINNIFTY", "name": "Fin Nifty", "yahoo": "NIFTY_FIN_SERVICE.NS", "nse": "FINNIFTY", "breadth": "Fin Service", "step": 50, "demo": 27600},
+    {"id": "SENSEX", "name": "Sensex", "yahoo": "^BSESN", "breadth": "Sensex", "step": 100, "demo": 85600},
+    {"id": "VIX", "name": "India VIX", "yahoo": "^INDIAVIX", "demo": 11.8, "tickerOnly": true}
+  ],
+  "sectors": [
+    {"name": "Nifty 50", "stocks": ["ADANIENT","ADANIPORTS","APOLLOHOSP","ASIANPAINT","AXISBANK","BAJAJ-AUTO","BAJFINANCE","BAJAJFINSV","BEL","BHARTIARTL","CIPLA","COALINDIA","DRREDDY","EICHERMOT","ETERNAL","GRASIM","HCLTECH","HDFCBANK","HDFCLIFE","HINDALCO","HINDUNILVR","ICICIBANK","INDIGO","INFY","ITC","JIOFIN","JSWSTEEL","KOTAKBANK","LT","M&M","MARUTI","MAXHEALTH","NESTLEIND","NTPC","ONGC","POWERGRID","RELIANCE","SBILIFE","SHRIRAMFIN","SBIN","SUNPHARMA","TCS","TATACONSUM","TMPV","TATASTEEL","TECHM","TITAN","TRENT","ULTRACEMCO","WIPRO"]},
+    {"name": "Sensex", "stocks": ["ADANIPORTS","ASIANPAINT","AXISBANK","BAJAJFINSV","BAJFINANCE","BEL","BHARTIARTL","ETERNAL","HCLTECH","HDFCBANK","HINDUNILVR","ICICIBANK","INFY","ITC","KOTAKBANK","LT","M&M","MARUTI","NTPC","POWERGRID","RELIANCE","SBIN","SUNPHARMA","TATASTEEL","TCS","TECHM","TITAN","TMPV","TRENT","ULTRACEMCO"]},
+    {"name": "Bank", "stocks": ["HDFCBANK","ICICIBANK","SBIN","KOTAKBANK","AXISBANK","INDUSINDBK","BANKBARODA","PNB","CANBK","AUBANK","FEDERALBNK","IDFCFIRSTB"]},
+    {"name": "Pvt Bank", "stocks": ["HDFCBANK","ICICIBANK","KOTAKBANK","AXISBANK","INDUSINDBK","FEDERALBNK","IDFCFIRSTB","BANDHANBNK","RBLBANK","CUB","YESBANK"]},
+    {"name": "PSU Bank", "stocks": ["SBIN","BANKBARODA","PNB","CANBK","UNIONBANK","INDIANB","BANKINDIA","MAHABANK","IOB","UCOBANK","CENTRALBK","PSB"]},
+    {"name": "Fin Service", "stocks": ["BAJFINANCE","BAJAJFINSV","HDFCLIFE","SBILIFE","SHRIRAMFIN","CHOLAFIN","JIOFIN","PFC","RECLTD","MUTHOOTFIN","ICICIGI","ICICIPRULI","SBICARD","HDFCAMC","BSE"]},
+    {"name": "Pharma", "stocks": ["SUNPHARMA","DIVISLAB","CIPLA","DRREDDY","LUPIN","ZYDUSLIFE","AUROPHARMA","MANKIND","ALKEM","TORNTPHARM","GLENMARK","LAURUSLABS","BIOCON","IPCALAB","AJANTPHARM","PPLPHARMA","GRANULES","JBCHEPHARM"]},
+    {"name": "IT", "stocks": ["TCS","INFY","HCLTECH","WIPRO","TECHM","LTIM","PERSISTENT","COFORGE","MPHASIS","OFSS"]},
+    {"name": "Auto", "stocks": ["M&M","MARUTI","TMPV","BAJAJ-AUTO","EICHERMOT","TVSMOTOR","HEROMOTOCO","ASHOKLEY","BHARATFORG","BOSCHLTD","MOTHERSON","TIINDIA","EXIDEIND","BALKRISIND","MRF","SONACOMS","UNOMINDA"]},
+    {"name": "FMCG", "stocks": ["HINDUNILVR","ITC","NESTLEIND","BRITANNIA","TATACONSUM","GODREJCP","DABUR","MARICO","COLPAL","VBL","UNITDSPR","PATANJALI","RADICO","EMAMILTD"]},
+    {"name": "Metal", "stocks": ["TATASTEEL","JSWSTEEL","HINDALCO","VEDL","JINDALSTEL","SAIL","NMDC","HINDZINC","NATIONALUM","APLAPOLLO","JSL","ADANIENT","HINDCOPPER","WELCORP","LLOYDSME"]},
+    {"name": "Energy", "stocks": ["RELIANCE","ONGC","NTPC","POWERGRID","COALINDIA","BPCL","IOC","GAIL","TATAPOWER","ADANIGREEN","ADANIPOWER","ADANIENSOL","HINDPETRO","OIL","JSWENERGY","NHPC"]},
+    {"name": "Realty", "stocks": ["DLF","GODREJPROP","LODHA","OBEROIRLTY","PRESTIGE","PHOENIXLTD","BRIGADE","SOBHA","ANANTRAJ","NBCC"]},
+    {"name": "Cement", "stocks": ["ULTRACEMCO","AMBUJACEM","SHREECEM","ACC","DALBHARAT","JKCEMENT","RAMCOCEM"]},
+    {"name": "Mid Select", "stocks": ["AUBANK","AUROPHARMA","BHARATFORG","COFORGE","CUMMINSIND","DIXON","FEDERALBNK","GODREJPROP","HDFCAMC","HINDPETRO","IDFCFIRSTB","INDHOTEL","INDUSTOWER","LUPIN","MARICO","MPHASIS","PERSISTENT","PIIND","POLYCAB","VOLTAS","ASTRAL","SUPREMEIND"]}
+  ],
+  "crypto": [
+    {"id": "BTCUSDT", "name": "Bitcoin", "short": "BTC", "yahoo": "BTC-USD", "demo": 91400},
+    {"id": "ETHUSDT", "name": "Ethereum", "short": "ETH", "yahoo": "ETH-USD", "demo": 3120},
+    {"id": "SOLUSDT", "name": "Solana", "short": "SOL", "yahoo": "SOL-USD", "demo": 138},
+    {"id": "BNBUSDT", "name": "BNB", "short": "BNB", "yahoo": "BNB-USD", "demo": 885},
+    {"id": "XRPUSDT", "name": "XRP", "short": "XRP", "yahoo": "XRP-USD", "demo": 2.08},
+    {"id": "DOGEUSDT", "name": "Dogecoin", "short": "DOGE", "yahoo": "DOGE-USD", "demo": 0.142}
+  ]
+}

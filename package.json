@@ -1,0 +1,12 @@
+{
+  "name": "market-radar",
+  "version": "1.0.0",
+  "description": "NSE sector heatmap, index sentiment, swing scanner and crypto trend signals with an alert bot",
+  "type": "module",
+  "private": true,
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/*.test.js"
+  }
+}

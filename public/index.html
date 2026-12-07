@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Market Radar</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="bar">
+  <a class="brand" href="#sectors" aria-label="Market Radar home"><svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><circle cx="13" cy="13" r="11" fill="none" stroke="var(--accent)" stroke-width="2"/><circle cx="13" cy="13" r="6" fill="none" stroke="var(--accent)" stroke-width="1.5" opacity=".6"/><path d="M13 13 L21 6" stroke="var(--up)" stroke-width="2.5" stroke-linecap="round"/><circle cx="13" cy="13" r="2" fill="var(--ink)"/></svg><span>Market Radar</span></a>
+  <nav class="tabs" id="tabs" aria-label="Views">
+    <a href="#sectors" data-v="sectors">Sectors</a>
+    <a href="#sentiment" data-v="sentiment">Index sentiment</a>
+    <a href="#swing" data-v="swing">Swing scanner</a>
+    <a href="#crypto" data-v="crypto">Crypto signals</a>
+  </nav>
+  <div class="status">
+    <span class="pill" id="mode">Loading…</span>
+    <button class="bell" id="bell" aria-label="Alerts"><svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 17V11a6 6 0 1 1 12 0v6l2 2H4z M10 21h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg><b id="bell-n" hidden>0</b></button>
+  </div>
+</header>
+<div class="tape" id="tape" aria-label="Index ticker"></div>
+<div class="banner" id="banner" hidden></div>
+
+<main>
+  <section class="view" id="v-sectors">
+    <div class="head">
+      <div>
+        <h1 id="sec-title">Sector heatmap</h1>
+        <p class="sub" id="sec-sub">Each tile is a stock, grouped by sector. Colour shows today's change.</p>
+      </div>
+      <div class="figs" id="sec-figs"></div>
+    </div>
+    <div class="panel">
+      <div class="ph">
+        <h2>Heatmap</h2>
+        <div class="seg" role="group" aria-label="Tile size">
+          <span class="seg-l">Size by</span>
+          <button data-size="turnover" class="on">Turnover</button>
+          <button data-size="move">Move</button>
+        </div>
+        <div class="scale" aria-hidden="true"><span>−3%</span><i></i><span>+3%</span></div>
+      </div>
+      <div class="treemap" id="treemap"></div>
+    </div>
+    <div class="cols">
+      <div class="panel">
+        <div class="ph"><h2>Sector strength</h2><span class="note">Average change of members, equal weight</span></div>
+        <div id="strength" class="strength"></div>
+      </div>
+      <div class="panel">
+        <div class="ph"><h2>Most active</h2><span class="note">Highest relative volume today</span></div>
+        <div id="active"></div>
+      </div>
+    </div>
+    <div class="ph lone"><h2>Sector tables</h2><span class="note">Sorted by relative volume. Tap a column to sort, a row for the chart.</span></div>
+    <div class="cards" id="sec-cards"></div>
+  </section>
+
+  <section class="view" id="v-sentiment" hidden>
+    <div class="head">
+      <div>
+        <h1 id="sent-title">Index sentiment</h1>
+        <p class="sub">Up to eight intraday signals each vote between −1 and +1. The dial shows their average.</p>
+      </div>
+      <div class="figs" id="sent-figs"></div>
+    </div>
+    <div class="controls">
+      <div class="seg" id="idx-pick" role="group" aria-label="Index"></div>
+      <div class="seg" id="idx-tf" role="group" aria-label="Timeframe">
+        <button data-tf="1m">1m</button><button data-tf="3m">3m</button><button data-tf="5m" class="on">5m</button><button data-tf="15m">15m</button>
+      </div>
+    </div>
+    <div class="split">
+      <div class="panel">
+        <div class="ph"><h2 id="idx-chart-t">Chart</h2><span class="src" id="idx-src"></span>
+          <div class="zoom"><button data-z="in" aria-label="Zoom in">+</button><button data-z="out" aria-label="Zoom out">−</button><button data-z="reset">Reset</button></div></div>
+        <div class="fig chart" id="idx-chart"></div>
+      </div>
+      <div class="panel">
+        <div class="ph"><h2>Sentiment dial</h2></div>
+        <div class="dial" id="dial"></div>
+        <ul class="factors" id="factors"></ul>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="ph"><h2>Open interest by strike</h2><span class="src" id="oi-src"></span><span class="note" id="oi-exp"></span></div>
+      <div class="oi-wrap">
+        <div id="oi" class="oi"></div>
+        <div id="oi-stats" class="oi-stats"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="view" id="v-swing" hidden>
+    <div class="head">
+      <div>
+        <h1 id="swing-title">Swing scanner</h1>
+        <p class="sub">Daily-chart setups from the last five sessions, newest first.</p>
+      </div>
+      <div class="figs" id="swing-figs"></div>
+    </div>
+    <div id="swing-sections"></div>
+  </section>
+
+  <section class="view" id="v-crypto" hidden>
+    <div class="head">
+      <div>
+        <h1 id="cx-title">Crypto signals</h1>
+        <p class="sub">Trend ribbon: an EMA with an ATR trailing stop. A close through the stop flips the trend and fires a signal.</p>
+      </div>
+      <div class="figs" id="cx-figs"></div>
+    </div>
+    <div class="controls">
+      <div class="seg" id="cx-pick" role="group" aria-label="Coin"></div>
+      <div class="seg" id="cx-tf" role="group" aria-label="Timeframe">
+        <button data-tf="5m">5m</button><button data-tf="15m" class="on">15m</button><button data-tf="1h">1h</button><button data-tf="4h">4h</button><button data-tf="1d">1d</button>
+      </div>
+      <label class="rng">EMA length <input type="range" id="cx-len" min="8" max="60" step="1" value="21"><b id="cx-len-v">21</b></label>
+      <label class="rng">ATR multiple <input type="range" id="cx-mult" min="0.5" max="4" step="0.1" value="1.5"><b id="cx-mult-v">1.5</b></label>
+    </div>
+    <div class="split">
+      <div class="panel">
+        <div class="ph"><h2 id="cx-chart-t">Chart</h2><span class="src" id="cx-src"></span>
+          <div class="zoom"><button data-z="in" aria-label="Zoom in">+</button><button data-z="out" aria-label="Zoom out">−</button><button data-z="reset">Reset</button></div></div>
+        <div class="fig chart" id="cx-chart"></div>
+      </div>
+      <div class="panel">
+        <div class="ph"><h2>Current signal</h2></div>
+        <div id="cx-now"></div>
+        <div class="ph"><h2>Recent signals</h2><span class="note">Held to the next signal, no fees</span></div>
+        <div id="cx-list"></div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="ph"><h2>Signal board</h2><span class="note" id="board-note">All coins on the same timeframe and settings</span></div>
+      <div class="scroll"><table class="tbl" id="board"></table></div>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <details>
+    <summary>How the numbers are calculated</summary>
+    <dl class="defs">
+      <dt>% change</dt><dd>Last price against the previous session's close.</dd>
+      <dt>RVol</dt><dd>Today's volume divided by the 20-day average volume, pro-rated for the part of the session that has passed. 2.0 means twice the usual activity.</dd>
+      <dt>Signal arrow</dt><dd>Up when the stock is green and trading in the top 40% of its day range; down when red and in the bottom 40%; flat otherwise.</dd>
+      <dt>Sector strength</dt><dd>Simple average of member stocks' % change.</dd>
+      <dt>10 and 50-day breakout</dt><dd>A daily close above the highest high (or below the lowest low) of the previous 10 or 50 sessions, the first such close in a run.</dd>
+      <dt>Reversal</dt><dd>RSI(14) below 32 in the prior three sessions, then a green candle closing above the previous high (bullish); the mirror image above 68 (bearish).</dd>
+      <dt>Sentiment dial</dt><dd>Average vote of price vs VWAP, EMA 9 vs 21, RSI 14, MACD histogram, trend ribbon, move since open, member breadth and put-call ratio. Above +60 strong buy, +20 buy, −20 to +20 neutral.</dd>
+      <dt>Trend ribbon</dt><dd>EMA of close with a trailing stop at an ATR(10) multiple. It only moves in the trend's direction; a close through it reverses the trend.</dd>
+    </dl>
+  </details>
+  <details id="howto">
+    <summary>Get live data</summary>
+    <p>Run the bundled server on your computer (Node.js 18 or newer). It pulls NSE prices from Yahoo Finance, crypto from Binance and the option chain from NSE, then serves this page with live numbers:</p>
+    <pre><code>cd market-radar
+node server.js
+# open http://localhost:8080</code></pre>
+    <p>Optional Telegram alerts: set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID before starting.</p>
+  </details>
+  <p class="fine">Screens and signals are rule-based filters for research, not investment advice. Exchange data from Yahoo is delayed. NSE holidays are not modelled.</p>
+</footer>
+
+<aside class="drawer" id="drawer" hidden aria-label="Alerts">
+  <div class="dh"><h2>Alerts</h2><button id="notify" class="btn">Browser notifications</button><button id="drawer-x" class="x" aria-label="Close">×</button></div>
+  <p class="note" id="notify-note"></p>
+  <ol id="alerts" class="alerts"></ol>
+</aside>
+
+<div class="modal" id="modal" hidden role="dialog" aria-modal="true" aria-labelledby="m-title">
+  <div class="sheet">
+    <div class="mh"><div><h2 id="m-title"></h2><p class="sub" id="m-sub"></p></div><button class="x" id="m-x" aria-label="Close">×</button></div>
+    <div class="m-stats" id="m-stats"></div>
+    <div class="fig mchart" id="m-chart"></div>
+    <p class="note">Daily candles with EMA 20 and EMA 50. Dashed lines mark the prior 10 and 50-session highs and lows.</p>
+  </div>
+</div>
+<div class="tip" id="tip" hidden></div>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
