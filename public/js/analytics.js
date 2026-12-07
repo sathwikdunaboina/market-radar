@@ -303,6 +303,11 @@ export function ncdf(x) {
   const p = d * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274))));
   return x > 0 ? 1 - p : p;
 }
+export function bsPrice(S, K, T, v, call) {
+  if (!(T > 0 && v > 0)) return Math.max(0, call ? S - K : K - S);
+  const sq = v * Math.sqrt(T), d1 = (Math.log(S / K) + (RATE + v * v / 2) * T) / sq, d2 = d1 - sq;
+  return call ? S * ncdf(d1) - K * Math.exp(-RATE * T) * ncdf(d2) : K * Math.exp(-RATE * T) * ncdf(-d2) - S * ncdf(-d1);
+}
 export function bsDelta(S, K, T, v, call) {
   if (!(S > 0 && K > 0 && T > 0 && v > 0)) return call ? (S > K ? 1 : 0) : (S < K ? -1 : 0);
   const d1 = (Math.log(S / K) + (RATE + v * v / 2) * T) / (v * Math.sqrt(T));
@@ -315,7 +320,21 @@ export function tradeExpiry(expiries, now = Date.now()) {
   const today = istDateKey(now), list = [...new Set(expiries || [])].filter(e => e >= today).sort();
   return list.find(e => e > today) || list[0] || null;
 }
-const roundTick = (x) => Math.max(0.05, Math.round(x * 20) / 20);
+export const roundTick = (x) => Math.max(0.05, Math.round(x * 20) / 20);
+// Years from `now` to an expiry date's 15:30 IST close; at least an hour.
+export const yearsTo = (expiry, now) => Math.max(1 / (365 * 24), (Date.parse(expiry + 'T15:30:00+05:30') - now) / (365 * 86400000));
+// Index levels for a pick. Risk: distance from spot to the trend ribbon's trailing stop when the ribbon agrees with the
+// trade, else 1.5 ATR; kept within 1-3 ATR. The stop is one risk against the trade, the target two risks with it.
+export function pickLevels(c, dir, spot) {
+  const n = c.length, a = atr(c, 14)[n - 1] || spot * 0.002, rb = trendRibbon(c, { len: 21, atrLen: 10, mult: 2 });
+  const rs = rb.trend[n - 1] === dir && Number.isFinite(rb.stop[n - 1]) ? Math.abs(spot - rb.stop[n - 1]) : 1.5 * a;
+  const risk = Math.min(3 * a, Math.max(a, rs));
+  return { risk, idxStop: spot - dir * risk, idxTarget: spot + dir * 2 * risk };
+}
+// The same levels carried to the premium by delta; the stop never takes more than half the premium.
+export function premiumLevels(ltp, delta, risk) {
+  return { sl: roundTick(Math.max(ltp * 0.5, ltp - delta * risk)), target: roundTick(ltp + delta * 2 * risk) };
+}
 // What the option's own price and OI did today. Rising price on rising OI is fresh buying (long build-up).
 function buildup(ltpChg, oiChg) {
   if (ltpChg == null || !Number.isFinite(ltpChg) || ltpChg === 0) return { fit: 0.5, text: '' };
@@ -341,11 +360,7 @@ export function optionPicks(inputs, { now = Date.now(), max = 4, perIndex = 2, m
     const st = [...ch.strikes].sort((a, b) => a.k - b.k);
     const spot = ch.underlying > 0 ? ch.underlying : c[c.length - 1][C];
     let ai = 0; st.forEach((r, i) => { if (Math.abs(r.k - spot) < Math.abs(st[ai].k - spot)) ai = i; });
-    const T = Math.max(1 / (365 * 24), (Date.parse(ch.expiry + 'T15:30:00+05:30') - now) / (365 * 86400000));
-    // Risk: distance from spot to the trend ribbon's trailing stop when the ribbon agrees, else 1.5 ATR; within 1-3 ATR.
-    const n = c.length, a = atr(c, 14)[n - 1] || spot * 0.002, rb = trendRibbon(c, { len: 21, atrLen: 10, mult: 2 });
-    const rs = rb.trend[n - 1] === dir && Number.isFinite(rb.stop[n - 1]) ? Math.abs(spot - rb.stop[n - 1]) : 1.5 * a;
-    const risk = Math.min(3 * a, Math.max(a, rs));
+    const T = yearsTo(ch.expiry, now), { risk, idxStop, idxTarget } = pickLevels(c, dir, spot);
     // Open-interest shift near the money: put OI building faster than call OI is support (bullish), and vice versa.
     const near = st.slice(Math.max(0, ai - 5), ai + 6);
     const dPE = near.reduce((s, r) => s + (r.peChg || 0), 0), dCE = near.reduce((s, r) => s + (r.ceChg || 0), 0);
@@ -372,8 +387,7 @@ export function optionPicks(inputs, { now = Date.now(), max = 4, perIndex = 2, m
       const flow = buildup(r[p + 'LtpChg'], r[p + 'Chg']);
       const ivFit = r[p + 'IV'] > 0 && atmIV ? Math.max(0, Math.min(1, 1 - (r[p + 'IV'] / atmIV - 1) / 0.25)) : 0.5;
       const pts = 0.35 * trendFit + 0.15 * shiftFit + 0.15 * flow.fit + 0.1 * liq + 0.1 * deltaFit + 0.1 * roomFit + 0.05 * ivFit;
-      // Levels: the stop and target are set on the index (1 risk against, 2 risks with) and carried to the premium by delta.
-      const sl = roundTick(Math.max(ltp * 0.5, ltp - delta * risk)), target = roundTick(ltp + delta * 2 * risk);
+      const { sl, target } = premiumLevels(ltp, delta, risk);
       const why = [
         `${x.name} sentiment ${row.label} (${signed(score)})`,
         shiftText,
@@ -385,7 +399,7 @@ export function optionPicks(inputs, { now = Date.now(), max = 4, perIndex = 2, m
         id: x.id, name: x.name, symbol: ch.symbol || x.id, k: r.k, side: call ? 'CE' : 'PE', dir, expiry: ch.expiry, lot: ch.lot || null,
         ltp, ltpChg: r[p + 'LtpChg'], oi: r[p + 'OI'], oiChg: r[p + 'Chg'], vol: vol == null ? null : vol, iv: r[p + 'IV'] || null, delta,
         moneyness: j === 0 ? 'ATM' : j > 0 ? 'OTM' : 'ITM', spot, risk,
-        sl, target, idxStop: spot - dir * risk, idxTarget: spot + dir * 2 * risk,
+        sl, target, idxStop, idxTarget,
         score: Math.round(pts * 100), parts: { trendFit, shiftFit, flow: flow.fit, liq, deltaFit, roomFit, ivFit }, why,
       });
     }

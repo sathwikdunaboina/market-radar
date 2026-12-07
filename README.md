@@ -9,6 +9,7 @@ A self-hosted scanner for the Indian stock market (NSE, plus the Sensex), in the
 | **Index sentiment** | Intraday candles for Nifty 50, Bank Nifty, Fin Nifty or Sensex (1m / 3m / 5m / 15m) with VWAP and EMA 21, a buy/sell sentiment dial built from 8 indicators, and an open-interest-by-strike chart with PCR, max pain, support and resistance from the option chain (Upstox, or NSE without it). |
 | **Swing scanner** | 10-day breakouts, 50-day breakouts and a reversal radar from daily candles, as cards with sparklines and % move since the signal. Filter to **F&O only** for stocks you can trade in futures and options. |
 | **Option chain** | Full chain for Nifty, Bank Nifty, Fin Nifty, Sensex and every F&O stock: calls and puts side by side with OI (and bars), change in OI, volume, IV, LTP and its change, in-the-money shading, the spot price line, and totals. Pick any expiry; show ±10, ±20 or all strikes. Above the table: put-call ratio, max pain, ATM IV, and support and resistance from the highest put and call OI, plus the lot size from Upstox. Open it from the tab, from a stock's popup (**Option chain** button) or from the OI panel on Index sentiment. |
+| **Backtest** | `node backtest.js` replays the Top picks rules on the last month of 5-minute index candles and reports the win rate (see below). |
 | **Alert bot** | New 10-day and 50-day breakouts and reversals appear in the alerts panel, as browser notifications, and optionally in Telegram. |
 
 No dependencies: just Node.js 18 or newer (22 or newer for Upstox tick streaming).
@@ -116,6 +117,19 @@ With Yahoo, every refresh fetches each stock separately: about 240 requests a mi
 
 All of this lives in `public/js/analytics.js`, shared by the browser and the bot.
 
+## Backtest the Top picks
+
+```bash
+node backtest.js                 # the last 30 days
+node backtest.js --days 20 --csv trades.csv
+```
+
+It downloads 5-minute candles for the four indices, India VIX and every index member from Yahoo Finance (which keeps 5-minute bars for 60 days), then replays the Top picks rules bar by bar and prints win rate, average win and loss, return per trade and profit factor for each index. It gives three ways of taking the picks: each new pick as it appears, a pick whenever none is open on that index, and only the first pick of the day. `--csv` writes every trade. `--cost` sets fees and slippage in % of premium per side (default 0.75).
+
+What it replays exactly: the sentiment signals on the prior and current session (with member breadth), the ±20 threshold, skipping an expiry-day contract (holidays move an expiry a day earlier), and the stop and target rules. One trade per index at a time, entries from 09:20 to 14:45 IST, everything closed by 15:15; when one bar touches both the stop and the target, the stop counts.
+
+What it approximates, because past option chains are not free: the strike is the at-the-money one, its premium is a Black-Scholes price at India VIX scaled by each index's volatility against Nifty's, and the put-call ratio vote is left out. So the OI parts of the score (OI shift, build-up, liquidity, room, IV) are not tested. Past option prices for expired contracts come from Upstox's expired-instruments API, which needs an Upstox Plus plan.
+
 ## Data sources and limits
 
 - **NSE stocks and indices**: Upstox when you are logged in (real-time). Otherwise the Yahoo Finance chart API: free, but delayed (typically up to 15 minutes for NSE) and unofficial.
@@ -131,6 +145,7 @@ server.js            HTTP server, caching, refresh loop, bot scheduling
 lib/providers.js     Yahoo and NSE fetchers
 lib/upstox.js        Upstox login, candles, quotes, option chain and tick stream
 lib/bot.js           Alert detection and Telegram sender
+lib/backtest.js      Replays the Top picks rules on past candles (run with backtest.js)
 public/index.html    The app
 public/js/app.js     Screens and interaction
 public/js/analytics.js  Indicators, scans, sentiment, treemap layout
