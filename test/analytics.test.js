@@ -182,12 +182,16 @@ function mkChain(spot, step, { expiry = '2026-12-15', zeroVol = [] } = {}) {
   return { symbol: 'X', underlying: spot, expiry, expiries: [expiry], lot: 75, strikes };
 }
 const now = ISTD('2026-12-07');
+// A sentiment reading whose trend ribbon, price-vs-average and breadth votes all point the score's way.
+const sent = (score, label, agree = true) => ({ score, label, factors: ['ribbon', 'vwap', 'breadth'].map((key) => ({ key, vote: (agree ? 1 : -1) * Math.sign(score) * 0.6 })) });
 
 test('trade expiry skips an option that expires today', () => {
   assert.equal(A.tradeExpiry(['2026-12-07', '2026-12-14', '2026-12-28'], now), '2026-12-14');
   assert.equal(A.tradeExpiry(['2026-12-28', '2026-12-14'], now), '2026-12-14');
   assert.equal(A.tradeExpiry(['2026-12-07'], now), '2026-12-07'); // nothing later listed: keep it
   assert.equal(A.tradeExpiry(['2026-11-30'], now), null);
+  assert.equal(A.tradeExpiry(['2026-12-08', '2026-12-15'], now), '2026-12-08');
+  assert.equal(A.tradeExpiry(['2026-12-08', '2026-12-15'], now, 1), '2026-12-15', 'rollDays 1 also skips tomorrow');
   assert.equal(A.signed(-41), '−41'); assert.equal(A.signed(7), '+7'); assert.equal(A.signed(0), '0');
 });
 
@@ -200,10 +204,10 @@ test('black-scholes delta: about 0.5 at the money, puts are calls minus one', ()
 });
 
 test('option picks: calls in an uptrend, puts in a downtrend, nothing when neutral', () => {
-  const up = { id: 'NIFTY', name: 'Nifty 50', candles: fiveMin(80, 25800, 26020), sentiment: { score: 55, label: 'Buy' }, chain: mkChain(26020, 50, { zeroVol: [26050] }) };
-  const dn = { id: 'BANKNIFTY', name: 'Bank Nifty', candles: fiveMin(80, 59600, 59180), sentiment: { score: -70, label: 'Strong sell' }, chain: mkChain(59180, 100) };
-  const flat = { id: 'FINNIFTY', name: 'Fin Nifty', candles: fiveMin(80, 27600, 27610), sentiment: { score: 8, label: 'Neutral' }, chain: mkChain(27610, 50) };
-  const gone = { id: 'SENSEX', name: 'Sensex', candles: fiveMin(80, 85000, 85300), sentiment: { score: 40, label: 'Buy' }, chain: null, reason: 'Log in to Upstox.' };
+  const up = { id: 'NIFTY', name: 'Nifty 50', candles: fiveMin(80, 25800, 26020), sentiment: sent(55, 'Buy'), prevScores: [48], chain: mkChain(26020, 50, { zeroVol: [26050] }) };
+  const dn = { id: 'BANKNIFTY', name: 'Bank Nifty', candles: fiveMin(80, 59600, 59180), sentiment: sent(-70, 'Strong sell'), prevScores: [-66], chain: mkChain(59180, 100) };
+  const flat = { id: 'FINNIFTY', name: 'Fin Nifty', candles: fiveMin(80, 27600, 27610), sentiment: sent(8, 'Neutral'), prevScores: [5], chain: mkChain(27610, 50) };
+  const gone = { id: 'SENSEX', name: 'Sensex', candles: fiveMin(80, 85000, 85300), sentiment: sent(45, 'Buy'), prevScores: [45], chain: null, reason: 'Log in to Upstox.' };
   const r = A.optionPicks([up, dn, flat, gone], { now });
   assert.equal(r.picks.length, 4);
   assert.deepEqual(r.picks.map((q) => q.score), [...r.picks.map((q) => q.score)].sort((a, b) => b - a), 'sorted by score');
@@ -220,7 +224,12 @@ test('option picks: calls in an uptrend, puts in a downtrend, nothing when neutr
   }
   assert.ok(!r.picks.some((q) => q.id === 'NIFTY' && q.k === 26050), 'a strike with no trades today is skipped');
   const row = (id) => r.indices.find((x) => x.id === id);
-  assert.equal(row('FINNIFTY').picks, 0); assert.match(row('FINNIFTY').why, /No clear direction/);
+  assert.equal(row('FINNIFTY').picks, 0); assert.match(row('FINNIFTY').why, /\+8 is inside ±40: no clear direction/);
+  for (const q of r.picks) {
+    assert.ok(q.inWindow, '10:00 IST is inside the entry hours');
+    assert.ok(q.lock && q.ltp < q.lock.sl && q.lock.sl < q.lock.at && q.lock.at < q.target, 'profit lock between entry and target');
+    assert.ok(q.dir * (q.lock.idxStop - q.spot) > 0 && q.dir * (q.lock.idx - q.lock.idxStop) > 0);
+  }
   assert.equal(row('SENSEX').picks, 0); assert.equal(row('SENSEX').why, 'Log in to Upstox.');
   assert.match(r.picks.find((q) => q.id === 'NIFTY').why[0], /^Nifty 50 sentiment Buy \(\+55\)$/);
   assert.match(r.picks.find((q) => q.id === 'NIFTY').why.join(' '), /long build-up/);
@@ -228,4 +237,30 @@ test('option picks: calls in an uptrend, puts in a downtrend, nothing when neutr
   const bn = r.picks.find((q) => q.id === 'BANKNIFTY');
   assert.match(bn.why.join(' '), /short build-up/); assert.equal(bn.parts.flow, 0);
   assert.match(bn.why.join(' '), /Call OI building faster than put OI/);
+});
+
+test('pick direction: threshold, two bars in a row, trend and breadth agreeing', () => {
+  const v = (x) => ({ ribbon: x, vwap: x, breadth: x });
+  assert.deepEqual(A.pickDirection(45, [41], v(1)), { dir: 1, why: '' });
+  assert.deepEqual(A.pickDirection(-60, [-45], v(-0.2)), { dir: -1, why: '' });
+  assert.match(A.pickDirection(39, [60], v(1)).why, /\+39 is inside ±40/);
+  assert.match(A.pickDirection(45, [30], v(1)).why, /2 five-minute bars in a row/);
+  assert.match(A.pickDirection(45, [], v(1)).why, /2 five-minute bars in a row/);
+  assert.equal(A.pickDirection(45, [-50], v(1)).dir, 0, 'the bar before pointed the other way');
+  assert.equal(A.pickDirection(45, [41], { ribbon: 1, vwap: 1 }).why, 'Bullish sentiment, but member breadth does not agree.');
+  assert.equal(A.pickDirection(-45, [-41], { ribbon: 1, vwap: 1, breadth: 0 }).why, 'Bearish sentiment, but the trend ribbon, price against its session average and member breadth do not agree.');
+  const loose = { ...A.PICK_RULES, minScore: 20, confirm: 1, agree: [] };
+  assert.equal(A.pickDirection(25, [], {}, loose).dir, 1, 'the first version of the rules');
+});
+
+test('option picks outside the entry hours are marked watch only', () => {
+  const up = { id: 'NIFTY', name: 'Nifty 50', candles: fiveMin(80, 25800, 26020), sentiment: sent(55, 'Buy'), prevScores: [48], chain: mkChain(26020, 50) };
+  const late = A.optionPicks([{ ...up, asOf: Date.parse('2026-12-07T14:05:00+05:30') }], { now });
+  assert.ok(late.picks.length && late.picks.every((q) => !q.inWindow));
+  const early = A.optionPicks([{ ...up, asOf: Date.parse('2026-12-07T09:40:00+05:30') }], { now });
+  assert.ok(early.picks.every((q) => !q.inWindow));
+  const inside = A.optionPicks([{ ...up, asOf: Date.parse('2026-12-07T09:45:00+05:30') }], { now });
+  assert.ok(inside.picks.every((q) => q.inWindow));
+  const split = A.optionPicks([{ ...up, sentiment: sent(55, 'Buy', false) }], { now });
+  assert.equal(split.picks.length, 0); assert.match(split.indices[0].why, /do not agree/);
 });

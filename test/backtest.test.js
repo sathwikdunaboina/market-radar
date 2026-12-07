@@ -35,7 +35,7 @@ test('a steady rise gives call trades that respect the rules', () => {
   const prev = session(open(2026, 12, 4), (i) => 26000 + Math.sin(i) * 5), day = session(open(2026, 12, 7), (i) => 26000 + i * 6 + Math.sin(i) * 4, 5);
   const sig = barSignals({ candles: [...prev, ...day], fromKey: '2026-12-07', ivAt: () => 0.14 });
   assert.equal(sig.length, 75);
-  assert.ok(sig.filter((s) => s.dir === 1).length > 50, 'mostly bullish');
+  assert.ok(sig.filter((s) => s.score >= 20).length > 50, 'mostly bullish');
   for (const policy of ['fresh', 'every', 'first']) {
     const trades = simulate(sig, { id: 'NIFTY', step: 50, expiries: ['2026-12-07', '2026-12-15'], policy });
     assert.ok(trades.length >= 1, policy);
@@ -57,7 +57,7 @@ test('a steady rise gives call trades that respect the rules', () => {
 test('when one bar reaches both the stop and the target, the stop counts', () => {
   const prev = session(open(2026, 12, 4), (i) => 26000 + Math.sin(i) * 5), day = session(open(2026, 12, 7), (i) => 26000 + i * 6, 5);
   const sig = barSignals({ candles: [...prev, ...day], fromKey: '2026-12-07', ivAt: () => 0.14 });
-  const i = sig.findIndex((s) => s.dir === 1 && istParts(s.end).min >= 10 * 60);
+  const i = sig.findIndex((s) => s.score >= 20 && istParts(s.end).min >= 10 * 60);
   const wild = sig.map((s, j) => (j === i + 1 ? { ...s, x: [s.x[0], s.x[1], s.x[1] + 2000, s.x[1] - 2000, s.x[4], 0] } : s));
   const t = simulate(wild.slice(i), { id: 'NIFTY', step: 50, expiries: ['2026-12-15'], policy: 'first' })[0];
   assert.equal(t.how, 'stop');

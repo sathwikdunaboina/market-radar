@@ -252,6 +252,8 @@ pre{overflow-x:auto;background:var(--bg);border:1px solid var(--line);border-rad
 .pk-why{margin:0;padding-left:18px;font-size:13px;color:var(--muted);display:flex;flex-direction:column;gap:3px}
 .pk .btn{align-self:flex-start;margin-top:auto}
 .pk-tbl tbody tr{cursor:default}
+.picks>.pk-off{grid-column:1/-1;margin:0;padding:10px 14px;border-radius:10px;background:color-mix(in srgb,#e6bd6a 12%,var(--panel));border:1px solid color-mix(in srgb,#e6bd6a 35%,var(--line));color:#e6bd6a;font-size:14px}
+.tag.watch{background:var(--panel2);color:var(--muted);border:1px solid var(--line)}
 .pk-tbl th{padding:8px 6px}
 .pk-tbl th:last-child{text-align:left}
 .pk-tbl td.why{text-align:left;white-space:normal;color:var(--muted);min-width:16em}

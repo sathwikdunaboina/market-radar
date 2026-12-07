@@ -71,18 +71,23 @@
     <div class="head">
       <div>
         <h1 id="pk-title">Top index options</h1>
-        <p class="sub">Up to four index options to buy right now, ranked from each index's 5-minute trend and its option chain. Recalculated every minute.</p>
+        <p class="sub">Up to four index options to buy right now, ranked from each index's 5-minute trend and its option chain. New entries from 09:45 to 13:30 IST; take a pick when it appears. Recalculated every minute.</p>
       </div>
       <div class="figs" id="pk-figs"></div>
     </div>
     <div class="picks" id="pk-list"><p class="empty">Reading the index option chains…</p></div>
     <div class="panel">
-      <div class="ph"><h2>Index read</h2><span class="note">An index gets picks only when its sentiment is beyond ±20, and at most two.</span></div>
+      <div class="ph"><h2>Index read</h2><span class="note">An index gets picks only when its sentiment holds beyond ±40 with trend and breadth agreeing, and at most two.</span></div>
       <div class="scroll"><table class="tbl pk-tbl" id="pk-idx"></table></div>
     </div>
     <details class="panel pk-how">
       <summary>How picks are chosen</summary>
-      <p>Direction comes from the index sentiment score (the same signals as the Index sentiment screen, on 5-minute candles): calls when it is +20 or more, puts at −20 or less. For that side, the strikes from two in the money to three out of the money are scored out of 100:</p>
+      <p>Direction comes from the index sentiment score (the same signals as the Index sentiment screen, on completed 5-minute candles). An index gets calls when the score is +40 or more, or puts at −40 or less, but only when:</p>
+      <ul>
+        <li>the score has held beyond ±40 for two bars in a row (10 minutes), and</li>
+        <li>the trend ribbon, price against its session average and the index's member breadth all point the same way.</li>
+      </ul>
+      <p>New picks are for buying only from 09:45 to 13:30 IST; outside those hours they show as Watch. Contracts expiring today or tomorrow are skipped for the next expiry. For the chosen side, the strikes from two in the money to three out of the money are scored out of 100:</p>
       <ul>
         <li><b>Trend strength, 35:</b> full marks at a sentiment of ±60.</li>
         <li><b>OI shift near the money, 15:</b> put OI building faster than call OI favours calls, and the reverse favours puts.</li>
@@ -92,7 +97,8 @@
         <li><b>Room to move, 10:</b> distance to the next heavy OI wall (call OI above for calls, put OI below for puts), against the target.</li>
         <li><b>IV, 5:</b> no more expensive than the at-the-money strike.</li>
       </ul>
-      <p>The stop is set on the index: the trend ribbon's trailing stop when it agrees with the trade, otherwise 1.5 ATR, kept between 1 and 3 ATR of 5-minute candles. The target is twice that distance the other way. Both are carried to the option's price by its delta, and the option stop is never more than half the premium. On an expiry day, the next expiry is used instead.</p>
+      <p>The stop is set on the index: the trend ribbon's trailing stop when it agrees with the trade, otherwise 1.5 ATR, kept between 1 and 3 ATR of 5-minute candles. That distance is one risk; the target is two risks the other way. Once the index has moved three quarters of a risk in favour, the stop moves up to a quarter of a risk in profit, so a trade that has gone well is not allowed to turn into a loss. Anything still open is closed at 15:15. All levels are carried to the option's price by its delta, and the option stop is never more than half the premium.</p>
+      <p>These rules were tuned with the bundled backtest (<code>node backtest.js</code>) on 5-minute data from 19 October to 6 November 2026 and checked on 9 November to 7 December 2026, where they won 57% of trades after costs against 43% for the first version. The backtest prices options with a model rather than real past premiums, and a few weeks is a small sample: treat the win rate as a rough guide and paper-trade before risking money.</p>
     </details>
     <p class="note fine">A mechanical screen for research, not investment advice. Option buyers can lose the whole premium quickly. Check the live price, the spread and your own risk before any trade.</p>
   </section>

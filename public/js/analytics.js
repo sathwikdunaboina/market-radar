@@ -253,20 +253,20 @@ export function sentiment(c, { breadth = null, options = null } = {}) {
   const cl = c.map(x => x[C]), i = cl.length - 1, px = cl[i];
   const vw = vwap(c)[i];
   const hasVol = c.some(x => x[V] > 0);
-  f.push({ name: hasVol ? 'Price vs VWAP' : 'Price vs session average', vote: clamp((px / vw - 1) / 0.002), detail: `${px >= vw ? 'above' : 'below'} ${fmt(vw)}` });
+  f.push({ key: 'vwap', name: hasVol ? 'Price vs VWAP' : 'Price vs session average', vote: clamp((px / vw - 1) / 0.002), detail: `${px >= vw ? 'above' : 'below'} ${fmt(vw)}` });
   const e9 = ema(cl, 9)[i], e21 = ema(cl, 21)[i];
-  f.push({ name: 'EMA 9 vs EMA 21', vote: clamp((e9 / e21 - 1) / 0.001), detail: e9 >= e21 ? 'fast above slow' : 'fast below slow' });
+  f.push({ key: 'ema', name: 'EMA 9 vs EMA 21', vote: clamp((e9 / e21 - 1) / 0.001), detail: e9 >= e21 ? 'fast above slow' : 'fast below slow' });
   const r = rsi(cl, 14)[i];
-  f.push({ name: 'RSI 14', vote: clamp((r - 50) / 20), detail: r.toFixed(1) });
+  f.push({ key: 'rsi', name: 'RSI 14', vote: clamp((r - 50) / 20), detail: r.toFixed(1) });
   const m = macd(cl), a = atr(c, 14)[i];
-  f.push({ name: 'MACD histogram', vote: clamp(m.hist[i] / (0.1 * a || 1)), detail: m.hist[i] >= 0 ? 'positive' : 'negative' });
+  f.push({ key: 'macd', name: 'MACD histogram', vote: clamp(m.hist[i] / (0.1 * a || 1)), detail: m.hist[i] >= 0 ? 'positive' : 'negative' });
   const rb = trendRibbon(c, { len: 21, atrLen: 10, mult: 2 });
-  f.push({ name: 'Trend ribbon', vote: rb.trend[i], detail: rb.trend[i] > 0 ? 'uptrend' : rb.trend[i] < 0 ? 'downtrend' : 'n/a' });
+  f.push({ key: 'ribbon', name: 'Trend ribbon', vote: rb.trend[i], detail: rb.trend[i] > 0 ? 'uptrend' : rb.trend[i] < 0 ? 'downtrend' : 'n/a' });
   const day = lastSession(c, 1), o = day[0][O];
   const sinceOpen = (px / o - 1) * 100;
-  f.push({ name: 'Move since open', vote: clamp(sinceOpen / 0.5), detail: pctStr(sinceOpen) });
-  if (breadth && breadth.up + breadth.down > 0) f.push({ name: 'Breadth of members', vote: (breadth.up - breadth.down) / (breadth.up + breadth.down), detail: `${breadth.up} up / ${breadth.down} down` });
-  if (options && Number.isFinite(options.pcr)) f.push({ name: 'Put-call ratio (OI)', vote: clamp((options.pcr - 1) / 0.3), detail: options.pcr.toFixed(2) });
+  f.push({ key: 'open', name: 'Move since open', vote: clamp(sinceOpen / 0.5), detail: pctStr(sinceOpen) });
+  if (breadth && breadth.up + breadth.down > 0) f.push({ key: 'breadth', name: 'Breadth of members', vote: (breadth.up - breadth.down) / (breadth.up + breadth.down), detail: `${breadth.up} up / ${breadth.down} down` });
+  if (options && Number.isFinite(options.pcr)) f.push({ key: 'pcr', name: 'Put-call ratio (OI)', vote: clamp((options.pcr - 1) / 0.3), detail: options.pcr.toFixed(2) });
   for (const x of f) if (!Number.isFinite(x.vote)) { x.vote = null; x.detail = 'needs more bars'; }
   const score = Math.round(mean(f.filter(x => x.vote !== null).map(x => x.vote)) * 100);
   return { score, label: sentimentLabel(score), factors: f };
@@ -315,25 +315,53 @@ export function bsDelta(S, K, T, v, call) {
 }
 
 // ---------- index option picks ----------
+// The Top picks rules, shared by the screen and the backtest (node backtest.js). Tuned on 19 Oct-6 Nov 2026 and
+// checked on 9 Nov-7 Dec 2026 against the first version (threshold 20, no confirmation or agreement, entries until
+// 14:45, no profit lock): every change here helped in both periods.
+//   minScore: sentiment needed, either way      confirm: 5-minute bars in a row it must hold
+//   agree: factors that must vote the same way (trend ribbon, price vs VWAP or session average, member breadth)
+//   entryFrom / entryTo: IST minutes when a new pick may be taken; exitAt: when anything still open is closed
+//   targetR: target in risks; lock: after `at` risks in favour, the stop moves to `to` risks in profit
+//   rollDays: also skip a contract this many days or fewer from expiry
+export const PICK_RULES = {
+  minScore: 40, confirm: 2, agree: ['ribbon', 'vwap', 'breadth'], entryFrom: 9 * 60 + 45, entryTo: 13 * 60 + 30, exitAt: 15 * 60 + 15,
+  targetR: 2, lock: { at: 0.75, to: 0.25 }, rollDays: 1,
+};
+const AGREE_TEXT = { ribbon: 'the trend ribbon', vwap: 'price against its session average', breadth: 'member breadth', ema: 'EMA 9 vs 21', rsi: 'RSI', macd: 'MACD', open: 'the move since open' };
+// Whether an index has a pick and which way. score: sentiment now; prev: the scores of the bars before, newest
+// first; votes: {factor key: vote}. Returns dir (1 calls, -1 puts, 0 none) and, for none, why.
+export function pickDirection(score, prev, votes, rules = PICK_RULES) {
+  const m = rules.minScore, dir = score >= m ? 1 : score <= -m ? -1 : 0;
+  if (!dir) return { dir: 0, why: `Sentiment ${signed(score)} is inside ±${m}: no clear direction.` };
+  let held = 1;
+  for (const q of prev || []) { if (held >= rules.confirm || !(dir > 0 ? q >= m : q <= -m)) break; held++; }
+  if (held < rules.confirm) return { dir: 0, why: `Sentiment ${signed(score)} needs to hold beyond ±${m} for ${rules.confirm} five-minute bars in a row.` };
+  const off = rules.agree.filter((k) => !(votes && votes[k] != null && votes[k] * dir > 0));
+  const list = off.map((k) => AGREE_TEXT[k] || k), and = list.length > 1 ? `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}` : list[0];
+  if (off.length) return { dir: 0, why: `${dir > 0 ? 'Bullish' : 'Bearish'} sentiment, but ${and} ${off.length > 1 ? 'do' : 'does'} not agree.` };
+  return { dir, why: '' };
+}
 // The expiry to trade: the nearest one, unless it expires today (premiums can halve in minutes on expiry day).
-export function tradeExpiry(expiries, now = Date.now()) {
+// rollDays > 0 also skips an expiry that many calendar days away or nearer (1: the day before expiry too).
+export function tradeExpiry(expiries, now = Date.now(), rollDays = 0) {
   const today = istDateKey(now), list = [...new Set(expiries || [])].filter(e => e >= today).sort();
-  return list.find(e => e > today) || list[0] || null;
+  const left = (e) => Math.round((Date.parse(e + 'T00:00:00Z') - Date.parse(today + 'T00:00:00Z')) / 86400000);
+  return list.find(e => left(e) > rollDays) || list.find(e => e > today) || list[0] || null;
 }
 export const roundTick = (x) => Math.max(0.05, Math.round(x * 20) / 20);
 // Years from `now` to an expiry date's 15:30 IST close; at least an hour.
 export const yearsTo = (expiry, now) => Math.max(1 / (365 * 24), (Date.parse(expiry + 'T15:30:00+05:30') - now) / (365 * 86400000));
 // Index levels for a pick. Risk: distance from spot to the trend ribbon's trailing stop when the ribbon agrees with the
 // trade, else 1.5 ATR; kept within 1-3 ATR. The stop is one risk against the trade, the target two risks with it.
-export function pickLevels(c, dir, spot) {
+export function pickLevels(c, dir, spot, targetR = 2) {
   const n = c.length, a = atr(c, 14)[n - 1] || spot * 0.002, rb = trendRibbon(c, { len: 21, atrLen: 10, mult: 2 });
   const rs = rb.trend[n - 1] === dir && Number.isFinite(rb.stop[n - 1]) ? Math.abs(spot - rb.stop[n - 1]) : 1.5 * a;
   const risk = Math.min(3 * a, Math.max(a, rs));
-  return { risk, idxStop: spot - dir * risk, idxTarget: spot + dir * 2 * risk };
+  return { risk, idxStop: spot - dir * risk, idxTarget: spot + dir * targetR * risk };
 }
 // The same levels carried to the premium by delta; the stop never takes more than half the premium.
-export function premiumLevels(ltp, delta, risk) {
-  return { sl: roundTick(Math.max(ltp * 0.5, ltp - delta * risk)), target: roundTick(ltp + delta * 2 * risk) };
+export function premiumLevels(ltp, delta, risk, targetR = 2) {
+  return { sl: roundTick(Math.max(ltp * 0.5, ltp - delta * risk)), target: roundTick(ltp + delta * targetR * risk) };
 }
 // What the option's own price and OI did today. Rising price on rising OI is fresh buying (long build-up).
 function buildup(ltpChg, oiChg) {
@@ -346,7 +374,8 @@ function buildup(ltpChg, oiChg) {
 // Each input: { id, name, candles (5-minute, today and the prior session), sentiment: {score, label}, chain }
 // where chain is the option chain of the expiry to trade: {underlying, expiry, lot, strikes: [chainRow]}.
 // An index whose sentiment sits between -minScore and +minScore gets no pick: there is no direction to trade.
-export function optionPicks(inputs, { now = Date.now(), max = 4, perIndex = 2, minScore = 20 } = {}) {
+// Each input may also carry prevScores (sentiment of the bars before, newest first) and asOf (time of the data).
+export function optionPicks(inputs, { now = Date.now(), max = 4, perIndex = 2, rules = PICK_RULES } = {}) {
   const cands = [], indices = [];
   for (const x of inputs) {
     const ch = x.chain, score = x.sentiment ? x.sentiment.score : 0, c = x.candles || [];
@@ -354,13 +383,16 @@ export function optionPicks(inputs, { now = Date.now(), max = 4, perIndex = 2, m
     indices.push(row);
     if (!ch || !ch.strikes || !ch.strikes.length) { row.why = x.reason || 'Option chain unavailable.'; continue; }
     if (c.length < 30) { row.why = 'Not enough intraday bars yet.'; continue; }
-    if (Math.abs(score) < minScore) { row.why = `No clear direction (sentiment between −${minScore} and +${minScore}).`; continue; }
-    const dir = score > 0 ? 1 : -1, call = dir > 0, p = call ? 'ce' : 'pe';
+    const votes = x.sentiment && x.sentiment.factors ? Object.fromEntries(x.sentiment.factors.map((f) => [f.key, f.vote])) : {};
+    const gate = pickDirection(score, x.prevScores, votes, rules);
+    if (!gate.dir) { row.why = gate.why; continue; }
+    const dir = gate.dir, call = dir > 0, p = call ? 'ce' : 'pe';
     row.dir = dir;
+    const at = istParts(x.asOf || now).min, inWindow = at >= rules.entryFrom && at <= rules.entryTo;
     const st = [...ch.strikes].sort((a, b) => a.k - b.k);
     const spot = ch.underlying > 0 ? ch.underlying : c[c.length - 1][C];
     let ai = 0; st.forEach((r, i) => { if (Math.abs(r.k - spot) < Math.abs(st[ai].k - spot)) ai = i; });
-    const T = yearsTo(ch.expiry, now), { risk, idxStop, idxTarget } = pickLevels(c, dir, spot);
+    const T = yearsTo(ch.expiry, now), { risk, idxStop, idxTarget } = pickLevels(c, dir, spot, rules.targetR);
     // Open-interest shift near the money: put OI building faster than call OI is support (bullish), and vice versa.
     const near = st.slice(Math.max(0, ai - 5), ai + 6);
     const dPE = near.reduce((s, r) => s + (r.peChg || 0), 0), dCE = near.reduce((s, r) => s + (r.ceChg || 0), 0);
@@ -387,7 +419,8 @@ export function optionPicks(inputs, { now = Date.now(), max = 4, perIndex = 2, m
       const flow = buildup(r[p + 'LtpChg'], r[p + 'Chg']);
       const ivFit = r[p + 'IV'] > 0 && atmIV ? Math.max(0, Math.min(1, 1 - (r[p + 'IV'] / atmIV - 1) / 0.25)) : 0.5;
       const pts = 0.35 * trendFit + 0.15 * shiftFit + 0.15 * flow.fit + 0.1 * liq + 0.1 * deltaFit + 0.1 * roomFit + 0.05 * ivFit;
-      const { sl, target } = premiumLevels(ltp, delta, risk);
+      const { sl, target } = premiumLevels(ltp, delta, risk, rules.targetR);
+      const lock = rules.lock ? { idx: spot + dir * rules.lock.at * risk, idxStop: spot + dir * rules.lock.to * risk, at: roundTick(ltp + delta * rules.lock.at * risk), sl: roundTick(ltp + delta * rules.lock.to * risk) } : null;
       const why = [
         `${x.name} sentiment ${row.label} (${signed(score)})`,
         shiftText,
@@ -399,7 +432,7 @@ export function optionPicks(inputs, { now = Date.now(), max = 4, perIndex = 2, m
         id: x.id, name: x.name, symbol: ch.symbol || x.id, k: r.k, side: call ? 'CE' : 'PE', dir, expiry: ch.expiry, lot: ch.lot || null,
         ltp, ltpChg: r[p + 'LtpChg'], oi: r[p + 'OI'], oiChg: r[p + 'Chg'], vol: vol == null ? null : vol, iv: r[p + 'IV'] || null, delta,
         moneyness: j === 0 ? 'ATM' : j > 0 ? 'OTM' : 'ITM', spot, risk,
-        sl, target, idxStop, idxTarget,
+        sl, target, idxStop, idxTarget, lock, inWindow,
         score: Math.round(pts * 100), parts: { trendFit, shiftFit, flow: flow.fit, liq, deltaFit, roomFit, ivFit }, why,
       });
     }

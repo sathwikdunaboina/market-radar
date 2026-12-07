@@ -5,11 +5,11 @@ A self-hosted scanner for the Indian stock market (NSE, plus the Sensex), in the
 | Screen | What you get |
 |---|---|
 | **Sectors** | Heatmap of ~240 NSE stocks, including every F&O stock, grouped into 22 sectors (tile size = turnover or size of move, colour = % change). Switch the heatmap to **F&O only** to see just the F&O stocks, each once in its sector. Also a sector strength ranking, most active stocks, and a sortable, searchable table per sector with LTP, % change, relative volume (RVol) and a signal arrow; the **F&O** table lists all F&O stocks and comes first. Tap any stock for its daily chart. |
-| **Top picks** | The best four index options to buy right now (at most two per index), recalculated every minute. Direction comes from each index's 5-minute sentiment score (calls at +20 or more, puts at −20 or less; nothing when it sits in between). Strikes from two in the money to three out of the money are scored out of 100 for trend strength, the OI shift near the money, the option's own build-up (price and OI), liquidity, delta, room to the next OI wall and IV. Each pick shows the last price, a stop loss and a target (set on the index from the trend ribbon or ATR, carried to the premium by delta), reward to risk, the cost of one lot (with Upstox) and the reasons. On an expiry day it uses the next expiry. An index table explains why any index has no pick. A rule-based screen, not advice. |
+| **Top picks** | The best four index options to buy right now (at most two per index), recalculated every minute. An index gets a pick when its 5-minute sentiment score holds beyond ±40 for two bars in a row and its trend ribbon, price against its session average and member breadth all agree (calls up, puts down). New entries from 09:45 to 13:30 IST; outside those hours picks show as **Watch**. Strikes from two in the money to three out of the money are scored out of 100 for trend strength, the OI shift near the money, the option's own build-up (price and OI), liquidity, delta, room to the next OI wall and IV. Each pick shows the last price, a stop loss and a target (set on the index from the trend ribbon or ATR, carried to the premium by delta), when to move the stop into profit, reward to risk, the cost of one lot (with Upstox), when it appeared and the reasons. Contracts expiring today or tomorrow are skipped for the next expiry. An index table explains why any index has no pick. A rule-based screen, not advice. |
 | **Index sentiment** | Intraday candles for Nifty 50, Bank Nifty, Fin Nifty or Sensex (1m / 3m / 5m / 15m) with VWAP and EMA 21, a buy/sell sentiment dial built from 8 indicators, and an open-interest-by-strike chart with PCR, max pain, support and resistance from the option chain (Upstox, or NSE without it). |
 | **Swing scanner** | 10-day breakouts, 50-day breakouts and a reversal radar from daily candles, as cards with sparklines and % move since the signal. Filter to **F&O only** for stocks you can trade in futures and options. |
 | **Option chain** | Full chain for Nifty, Bank Nifty, Fin Nifty, Sensex and every F&O stock: calls and puts side by side with OI (and bars), change in OI, volume, IV, LTP and its change, in-the-money shading, the spot price line, and totals. Pick any expiry; show ±10, ±20 or all strikes. Above the table: put-call ratio, max pain, ATM IV, and support and resistance from the highest put and call OI, plus the lot size from Upstox. Open it from the tab, from a stock's popup (**Option chain** button) or from the OI panel on Index sentiment. |
-| **Backtest** | `node backtest.js` replays the Top picks rules on the last month of 5-minute index candles and reports the win rate (see below). |
+| **Backtest** | `node backtest.js` replays the Top picks rules on up to seven weeks of 5-minute index candles and reports the win rate, return per trade and profit factor, for the current rules or any variation (see below). |
 | **Alert bot** | New 10-day and 50-day breakouts and reversals appear in the alerts panel, as browser notifications, and optionally in Telegram. |
 
 No dependencies: just Node.js 18 or newer (22 or newer for Upstox tick streaming).
@@ -120,15 +120,33 @@ All of this lives in `public/js/analytics.js`, shared by the browser and the bot
 ## Backtest the Top picks
 
 ```bash
-node backtest.js                 # the last 30 days
-node backtest.js --days 20 --csv trades.csv
+node backtest.js                                   # the last 30 days, with the screen's rules
+node backtest.js --from 2026-10-19 --to 2026-11-06 --csv trades.csv
+node backtest.js --rules original                  # the first version of the rules, for comparison
+node backtest.js --min-score 50 --confirm 3        # try a change (see below for every flag)
+node backtest.js --data candles.json               # download once into that file, then reuse it
 ```
 
-It downloads 5-minute candles for the four indices, India VIX and every index member from Yahoo Finance (which keeps 5-minute bars for 60 days), then replays the Top picks rules bar by bar and prints win rate, average win and loss, return per trade and profit factor for each index. It gives three ways of taking the picks: each new pick as it appears, a pick whenever none is open on that index, and only the first pick of the day. `--csv` writes every trade. `--cost` sets fees and slippage in % of premium per side (default 0.75).
+It downloads 5-minute candles for the four indices, India VIX and every index member from Yahoo Finance (which keeps 5-minute bars for the last 60 days, so the earliest start is about 49 days back), then replays the Top picks rules bar by bar and prints, per index, the win rate before and after costs, average win and loss, return per trade, profit factor and how trades ended (target, profit lock, stop or 15:15). `--csv` writes every trade.
 
-What it replays exactly: the sentiment signals on the prior and current session (with member breadth), the ±20 threshold, skipping an expiry-day contract (holidays move an expiry a day earlier), and the stop and target rules. One trade per index at a time, entries from 09:20 to 14:45 IST, everything closed by 15:15; when one bar touches both the stop and the target, the stop counts.
+Flags: `--policy fresh|every|first` (take each pick as it appears, which is the default; take one whenever none is open on that index; only the first of the day), `--min-score`, `--confirm` (bars in a row), `--agree ribbon,vwap,breadth` or `none`, `--start 09:45` and `--end 13:30` (entry hours), `--target 2` (in risks), `--lock 0.75,0.25` or `none`, `--roll 1` (days before expiry to switch to the next one) and `--cost 0.75` (fees and slippage, % of premium per side).
+
+What it replays exactly: the sentiment signals on completed bars of the prior and current session (with member breadth), the direction rules, the entry hours, the expiry choice (holidays move an expiry a day earlier) and the stop, target and profit-lock rules. One trade per index at a time; when one bar touches both the stop and the target, the stop counts.
 
 What it approximates, because past option chains are not free: the strike is the at-the-money one, its premium is a Black-Scholes price at India VIX scaled by each index's volatility against Nifty's, and the put-call ratio vote is left out. So the OI parts of the score (OI shift, build-up, liquidity, room, IV) are not tested. Past option prices for expired contracts come from Upstox's expired-instruments API, which needs an Upstox Plus plan.
+
+### How the rules were tuned
+
+The first version (sentiment beyond ±20, nothing else, entries 09:20 to 14:45, no profit lock) won 42% of 261 trades after costs from 19 October to 7 December 2026 and lost 1.2% of the premium per trade on average. 8,100 combinations of threshold, confirmation, agreeing factors, entry hours, target, profit lock and expiry roll were run on 19 October to 6 November and checked on 9 November to 7 December. The single best combinations on the first period did not hold up on the second, so the screen uses the changes that helped in both periods instead, and that also held for every index and every way of taking picks:
+
+| Rules | Period | Trades | Won after costs | Per trade after costs | Profit factor |
+|---|---|---|---|---|---|
+| First version | 19 Oct – 6 Nov | 119 | 40.3% | −3.6% | 0.76 |
+| First version | 9 Nov – 7 Dec | 142 | 43.0% | +0.8% | 1.09 |
+| Current | 19 Oct – 6 Nov | 72 | 52.8% | +4.3% | 1.46 |
+| Current | 9 Nov – 7 Dec | 69 | 56.5% | +4.0% | 1.56 |
+
+Seven weeks is a small sample (resampling the days puts the current rules' win rate anywhere from about 41% to 68%), the premiums are modelled, and the rules were chosen after seeing both periods. Paper-trade the picks and rerun the backtest every week or two before trusting them with money.
 
 ## Data sources and limits
 
