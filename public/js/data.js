@@ -54,14 +54,16 @@ export async function getIndexCandles(id, tf) {
   return { candles: c, source: 'demo' };
 }
 
-export async function getOptions(id) {
+export async function getOptions(id, expiry) {
   if (state.live) {
-    try { const j = await api(`api/options?symbol=${encodeURIComponent(id)}`); if (j && j.strikes && j.strikes.length) return { ...j, source: j.source || 'live' }; }
-    catch (e) { return { unavailable: true, reason: /HTTP 5\d\d|fetch|NSE|blocked|HTTP 4\d\d:/.test(e.message) ? 'The option chain did not load (NSE often blocks scripted requests; Upstox gives it reliably). Retrying next refresh.' : e.message }; }
-    return { unavailable: true, reason: 'No option chain for this index.' };
+    try {
+      const j = await api(`api/options?symbol=${encodeURIComponent(id)}${expiry ? '&expiry=' + expiry : ''}`);
+      if (j && j.strikes && j.strikes.length) return { ...j, source: j.source || 'live' };
+    } catch (e) { return { unavailable: true, reason: /HTTP 5\d\d|fetch|NSE|blocked|HTTP 4\d\d:/.test(e.message) ? 'The option chain did not load (NSE often blocks scripted requests; Upstox gives it reliably). Retrying next refresh.' : e.message }; }
+    return { unavailable: true, reason: 'No option chain for this symbol.' };
   }
-  const d = demo.optionChain(state.universe, id);
-  return d || { unavailable: true, reason: 'Sensex options trade on BSE. With the server running and Upstox connected they appear here.' };
+  const d = demo.optionChain(state.universe, id, expiry);
+  return d || { unavailable: true, reason: id === 'SENSEX' ? 'Sensex options trade on BSE. With the server running and Upstox connected they appear here.' : `${id} is not in F&O, so it has no options.` };
 }
 
 export async function getServerAlerts(since = 0) {

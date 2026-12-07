@@ -63,10 +63,20 @@ export function fakeUpstox({ stream = false } = {}) {
       }
       return json(200, { status: 'success', data });
     }
-    if (p === '/v2/option/contract') return json(200, { status: 'success', data: [{ expiry: istDateKey(now - 7 * DAY) }, { expiry: istDateKey(now + 3 * DAY) }, { expiry: istDateKey(now + 10 * DAY) }] });
+    const expiries = [istDateKey(now - 7 * DAY), istDateKey(now + 3 * DAY), istDateKey(now + 10 * DAY)];
+    const stockKey = (k) => k && k.startsWith('NSE_EQ|');
+    if (p === '/v2/option/contract') {
+      const k = url.searchParams.get('instrument_key');
+      return json(200, { status: 'success', data: expiries.map((e) => ({ expiry: e, lot_size: stockKey(k) ? 500 : 65, underlying_key: k })) });
+    }
     if (p === '/v2/option/chain') {
-      if (url.searchParams.get('expiry_date') !== istDateKey(now + 3 * DAY)) return json(400, { status: 'error', errors: [{ message: 'wrong expiry' }] });
-      return json(200, { status: 'success', data: [26000, 26050, 26100].map((k, i) => ({ expiry: url.searchParams.get('expiry_date'), strike_price: k, underlying_spot_price: 26100, call_options: { market_data: { oi: 100 * (i + 1), prev_oi: 90 } }, put_options: { market_data: { oi: 300 - 100 * i, prev_oi: 100 } } })) });
+      const e = url.searchParams.get('expiry_date'), k = url.searchParams.get('instrument_key');
+      if (!expiries.slice(1).includes(e)) return json(400, { status: 'error', errors: [{ message: 'wrong expiry' }] });
+      const spot = stockKey(k) ? 110 : 26100, ks = stockKey(k) ? [100, 105, 110, 115, 120] : [26000, 26050, 26100];
+      const far = e === expiries[2] ? 2 : 1;
+      return json(200, { status: 'success', data: ks.map((x, i) => ({ expiry: e, strike_price: x, underlying_spot_price: spot,
+        call_options: { market_data: { oi: 100 * (i + 1), prev_oi: 90, ltp: Math.max(1, spot - x) * far, close_price: 4, volume: 1000 + i }, option_greeks: { iv: 20 + i } },
+        put_options: { market_data: { oi: 300 - 50 * i, prev_oi: 100, ltp: Math.max(1, x - spot) * far, close_price: 0, volume: 2000 + i }, option_greeks: { iv: 0 } } })) });
     }
     if (p === '/v3/feed/market-data-feed/authorize') {
       const ws = stream ? `ws://127.0.0.1:${srv.address().port}/feed` : 'ws://127.0.0.1:9/feed'; // port 9 refuses connections

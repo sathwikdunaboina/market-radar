@@ -16,6 +16,7 @@
     <a href="#sectors" data-v="sectors">Sectors</a>
     <a href="#sentiment" data-v="sentiment">Index sentiment</a>
     <a href="#swing" data-v="swing">Swing scanner</a>
+    <a href="#chain" data-v="chain">Option chain</a>
   </nav>
   <div class="status">
     <span class="pill" id="mode">Loading…</span>
@@ -92,7 +93,7 @@
       </div>
     </div>
     <div class="panel">
-      <div class="ph"><h2>Open interest by strike</h2><span class="src" id="oi-src"></span><span class="note" id="oi-exp"></span></div>
+      <div class="ph"><h2>Open interest by strike</h2><span class="src" id="oi-src"></span><span class="note" id="oi-exp"></span><a class="more" id="oi-full" href="#chain">Full option chain</a></div>
       <div class="oi-wrap">
         <div id="oi" class="oi"></div>
         <div id="oi-stats" class="oi-stats"></div>
@@ -115,6 +116,28 @@
       </div>
     </div>
     <div id="swing-sections"></div>
+  </section>
+
+  <section class="view" id="v-chain" hidden>
+    <div class="head">
+      <div>
+        <h1 id="ch-title">Option chain</h1>
+        <p class="sub" id="ch-sub">Calls on the left, puts on the right. Shaded cells are in the money.</p>
+      </div>
+      <div class="figs" id="ch-figs"></div>
+    </div>
+    <div class="controls">
+      <div class="seg" id="ch-idx" role="group" aria-label="Index"></div>
+      <label class="pick"><span>Stock</span><input id="ch-sym" list="ch-list" placeholder="e.g. RELIANCE" autocomplete="off" spellcheck="false" autocapitalize="characters"></label>
+      <datalist id="ch-list"></datalist>
+      <label class="pick"><span>Expiry</span><select id="ch-exp"></select></label>
+      <div class="seg" id="ch-range" role="group" aria-label="Strikes shown"><span class="seg-l">Strikes</span><button data-n="10">±10</button><button data-n="20">±20</button><button data-n="0">All</button></div>
+    </div>
+    <div class="panel">
+      <div class="ph"><h2 id="ch-h">Chain</h2><span class="src" id="ch-src"></span><span class="note" id="ch-note"></span></div>
+      <div class="chain-wrap"><table class="chain" id="ch-tbl"></table></div>
+      <p class="note" id="ch-foot"></p>
+    </div>
   </section>
 
 </main>
@@ -153,7 +176,7 @@ node server.js
 
 <div class="modal" id="modal" hidden role="dialog" aria-modal="true" aria-labelledby="m-title">
   <div class="sheet">
-    <div class="mh"><div><h2 id="m-title"></h2><p class="sub" id="m-sub"></p></div><button class="x" id="m-x" aria-label="Close">×</button></div>
+    <div class="mh"><div><h2 id="m-title"></h2><p class="sub" id="m-sub"></p></div><button class="btn" id="m-chain" hidden>Option chain</button><button class="x" id="m-x" aria-label="Close">×</button></div>
     <div class="m-stats" id="m-stats"></div>
     <div class="fig mchart" id="m-chart"></div>
     <p class="note">Daily candles with EMA 20 and EMA 50. Dashed lines mark the prior 10 and 50-session highs and lows.</p>

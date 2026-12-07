@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as A from '../public/js/analytics.js';
 import * as demo from '../public/js/demo.js';
-import { parseYahooChart, normalizeChain } from '../lib/providers.js';
+import { parseYahooChart, normalizeChain, nseDateToIso } from '../lib/providers.js';
 
 const universe = JSON.parse(readFileSync(new URL('../public/universe.json', import.meta.url)));
 const DAY = 86400000;
@@ -102,8 +102,18 @@ test('demo data has the live API shapes', () => {
   assert.ok(Object.values(snaps).length === syms.size);
   assert.ok(sw.bo10.length > 0, 'demo produces some 10-day breakouts');
   const oc = demo.optionChain(universe, 'NIFTY');
-  assert.equal(oc.strikes.length, 31);
+  assert.equal(oc.strikes.length, 41);
   assert.equal(demo.optionChain(universe, 'SENSEX'), null);
+  const fno = universe.sectors.find((s) => s.fno).stocks, notFno = [...syms].find((x) => !fno.includes(x));
+  assert.equal(demo.optionChain(universe, notFno), null, 'stocks outside F&O have no options');
+  const st = demo.optionChain(universe, 'RELIANCE');
+  assert.equal(st.symbol, 'RELIANCE'); assert.ok(st.expiries.length >= 3 && st.expiries.includes(st.expiry));
+  for (const e of st.expiries) assert.equal(new Date(e + 'T00:00:00Z').getUTCDay(), 2, 'NSE expiries fall on Tuesdays');
+  assert.ok(st.strikes.every((x, i, a) => !i || (x.ceLtp <= a[i - 1].ceLtp && x.peLtp >= a[i - 1].peLtp)), 'calls cheapen and puts dearen as the strike rises');
+  assert.ok(st.strikes.every((x) => x.ceLtp >= Math.max(0, st.underlying - x.k) - 0.05), 'calls at least intrinsic');
+  const later = demo.optionChain(universe, 'RELIANCE', st.expiries.at(-1));
+  assert.equal(later.expiry, st.expiries.at(-1));
+  assert.ok(later.strikes[20].ceLtp > st.strikes[20].ceLtp, 'more time, more premium');
 });
 
 test('universe: the F&O list is complete and every F&O stock has an industry sector', () => {
@@ -141,8 +151,15 @@ test('normalize NSE option chain (legacy and v3 field names)', () => {
     { strikePrice: 26100, expiryDate: '11-Dec-2026', CE: { openInterest: 300 } },
   ] } };
   const c = normalizeChain('NIFTY', legacy);
-  assert.equal(c.expiry, '11-Dec-2026');
-  assert.deepEqual(c.strikes, [{ k: 26000, ceOI: 100, peOI: 200, ceChg: 5, peChg: -3 }, { k: 26100, ceOI: 300, peOI: 0, ceChg: 0, peChg: 0 }]);
+  assert.equal(c.expiry, '2026-12-11');
+  assert.deepEqual(c.expiries, ['2026-12-11', '2026-12-18']);
+  const pick = (x) => ({ k: x.k, ceOI: x.ceOI, peOI: x.peOI, ceChg: x.ceChg, peChg: x.peChg });
+  assert.deepEqual(c.strikes.map(pick), [{ k: 26000, ceOI: 100, peOI: 200, ceChg: 5, peChg: -3 }, { k: 26100, ceOI: 300, peOI: 0, ceChg: 0, peChg: 0 }]);
+  const eq = { records: { expiryDates: ['29-Dec-2026'], underlyingValue: 1412, data: [{ strikePrice: 1400, expiryDates: '29-Dec-2026',
+    CE: { openInterest: 50, changeinOpenInterest: 5, totalTradedVolume: 900, lastPrice: 31.5, change: 3.5, impliedVolatility: 24.1 },
+    PE: { openInterest: 40, changeinOpenInterest: -2, totalTradedVolume: 0, lastPrice: 0, change: 0, impliedVolatility: 0 } }] } };
+  assert.deepEqual(normalizeChain('RELIANCE', eq, '29-Dec-2026').strikes[0], { k: 1400, ceOI: 50, ceChg: 5, ceVol: 900, ceLtp: 31.5, ceLtpChg: 3.5, ceIV: 24.1, peOI: 40, peChg: -2, peVol: 0, peLtp: null, peLtpChg: null, peIV: null });
+  assert.equal(nseDateToIso('5-Jan-2027'), '2027-01-05');
   const v3 = { records: { underlyingValue: 26100, data: [{ strikePrice: 26000, expiryDates: '11-Dec-2026', CE: { openInterest: 7 }, PE: { openInterest: 9 } }] } };
   assert.equal(normalizeChain('NIFTY', v3, '11-Dec-2026').strikes[0].peOI, 9);
 });

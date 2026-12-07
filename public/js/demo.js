@@ -1,6 +1,6 @@
 // Simulated market data with the same shapes as the live API, used when no live feed is reachable.
 // Deterministic per day; a simulated session clock advances one market minute every 4 seconds so the page moves.
-import { istParts, istDateKey, marketStatus, SESSION_OPEN } from './analytics.js';
+import { istParts, istDateKey, marketStatus, SESSION_OPEN, chainRow } from './analytics.js';
 
 const DAY = 86400000, IST = 330 * 60000, SESSION_MIN = 375;
 const loaded = Date.now();
@@ -145,19 +145,62 @@ export function indexCandles(universe, id, sessions = 1) {
   return out;
 }
 
-export function optionChain(universe, id) {
-  const ix = universe.indices.find(x => x.id === id);
-  if (!ix || !ix.nse) return null;
-  const c = indexCandles(universe, id, 1), px = c.length ? c[c.length - 1][4] : ix.demo;
-  const step = ix.step, atm = Math.round(px / step) * step, r = rng(hash(id + istDateKey(Date.now())));
-  const up = c.length ? px / c[0][1] - 1 : 0;
-  const strikes = [];
-  for (let i = -15; i <= 15; i++) {
-    const k = atm + i * step, round = k % (step * 10) === 0 ? 1.7 : k % (step * 2) === 0 ? 1.15 : 1;
-    const ce = Math.exp(-(((i - 3) / 7) ** 2)) * round * (0.6 + 0.8 * r()) * (1 - up * 25);
-    const pe = Math.exp(-(((i + 3) / 7) ** 2)) * round * (0.6 + 0.8 * r()) * (1 + up * 25);
-    strikes.push({ k, ceOI: Math.round(ce * 2.2e5), peOI: Math.round(pe * 2.2e5), ceChg: Math.round(ce * 2.2e5 * (r() - 0.35) * 0.5), peChg: Math.round(pe * 2.2e5 * (r() - 0.35) * 0.5) });
+// ---------- option chains (Black-Scholes prices on an IV smile) ----------
+function ncdf(x) { // Abramowitz-Stegun 26.2.17
+  const t = 1 / (1 + 0.2316419 * Math.abs(x)), d = 0.3989423 * Math.exp(-x * x / 2);
+  const p = d * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274))));
+  return x > 0 ? 1 - p : p;
+}
+function bs(S, K, T, v, call) {
+  const r = 0.065, sq = v * Math.sqrt(T), d1 = (Math.log(S / K) + (r + v * v / 2) * T) / sq, d2 = d1 - sq;
+  return call ? S * ncdf(d1) - K * Math.exp(-r * T) * ncdf(d2) : K * Math.exp(-r * T) * ncdf(-d2) - S * ncdf(-d1);
+}
+const tick = (x) => Math.max(0.05, Math.round(x * 20) / 20);
+// NSE expiries are Tuesdays: Nifty weekly, everything else on the last Tuesday of the month.
+function expiries(weekly) {
+  const now = Date.now(), today = istDateKey(now), out = [];
+  if (weekly) {
+    for (let d = 0; out.length < 4; d++) { const t = now + d * DAY; if (istParts(t).dow === 2 && istDateKey(t) >= today) out.push(istDateKey(t)); }
   }
-  const exp = new Date(Date.now() + ((4 - istParts(Date.now()).dow + 7) % 7) * DAY + IST);
-  return { symbol: ix.nse, underlying: px, expiry: exp.toISOString().slice(0, 10), strikes, source: 'demo' };
+  const p = istParts(now);
+  for (let m = 0; m < 3; m++) {
+    const y = p.y + Math.floor((p.m - 1 + m) / 12), mo = (p.m - 1 + m) % 12;
+    const last = new Date(Date.UTC(y, mo + 1, 0)), back = (last.getUTCDay() - 2 + 7) % 7;
+    const key = new Date(Date.UTC(y, mo + 1, -back)).toISOString().slice(0, 10);
+    if (key >= today && !out.includes(key)) out.push(key);
+  }
+  if (out.length < 3) { // late in the month: add the month after
+    const y = p.y + Math.floor((p.m + 2) / 12), mo = (p.m + 2) % 12, last = new Date(Date.UTC(y, mo + 1, 0)), back = (last.getUTCDay() - 2 + 7) % 7;
+    out.push(new Date(Date.UTC(y, mo + 1, -back)).toISOString().slice(0, 10));
+  }
+  return out.sort();
+}
+const stepFor = (p) => (p < 50 ? 1 : p < 100 ? 2 : p < 250 ? 5 : p < 1000 ? 10 : p < 2500 ? 20 : p < 5000 ? 50 : p < 10000 ? 100 : 250);
+
+// Simulated chain for an index with NSE options, or an F&O stock. Same shape as the live API.
+export function optionChain(universe, id, expiry) {
+  const ix = universe.indices.find(x => x.id === id);
+  const fno = (universe.sectors.find(s => s.fno) || { stocks: [] }).stocks;
+  if (ix ? !ix.nse || ix.tickerOnly : !fno.includes(id)) return null;
+  let px, open;
+  if (ix) { const c = indexCandles(universe, id, 1); px = c.length ? c[c.length - 1][4] : ix.demo; open = c.length ? c[0][1] : px; }
+  else { const c = market(universe).stocks[id]; if (!c) return null; px = c[c.length - 1][4]; open = c[c.length - 2][4]; }
+  const list = expiries(id === 'NIFTY'), exp = list.includes(expiry) ? expiry : list[0], far = list.indexOf(exp);
+  const T = Math.max(0.5, (Date.parse(exp + 'T15:30:00+05:30') - Date.now()) / DAY) / 365;
+  const rs = rng(hash(id)), base = ix ? 0.11 + 0.04 * rs() : 0.22 + 0.2 * rs(), r = rng(hash(id + exp + istDateKey(Date.now())));
+  const step = ix ? ix.step : stepFor(px), atm = Math.round(px / step) * step, up = px / open - 1;
+  const scale = (ix ? 2.2e5 : 4e5 + 3e6 * rs()) * (far === 0 ? 1 : 0.5 / far);
+  const strikes = [];
+  for (let i = -20; i <= 20; i++) {
+    const k = atm + i * step;
+    if (k <= 0) continue;
+    const m = Math.log(k / px), iv = base * (1 - 0.8 * m + 6 * m * m), round = k % (step * 10) === 0 ? 1.7 : k % (step * 2) === 0 ? 1.15 : 1;
+    const ceW = Math.exp(-(((i - 3) / 7) ** 2)) * round * (0.6 + 0.8 * r()) * (1 - up * 25), peW = Math.exp(-(((i + 3) / 7) ** 2)) * round * (0.6 + 0.8 * r()) * (1 + up * 25);
+    const side = (call, w) => {
+      const ltp = tick(bs(px, k, T, iv, call)), prev = tick(bs(open, k, T + 1 / 365, iv, call)), oi = Math.max(0, Math.round(w * scale));
+      return { oi, chg: Math.round(oi * (r() - 0.35) * 0.5), vol: Math.round(oi * (0.4 + 2 * r()) * Math.exp(-((i / 8) ** 2))), ltp, ltpChg: +(ltp - prev).toFixed(2), iv: +(iv * 100).toFixed(2) };
+    };
+    strikes.push(chainRow(k, side(true, ceW), side(false, peW)));
+  }
+  return { symbol: ix ? ix.nse : id, underlying: px, expiry: exp, expiries: list, lot: null, strikes, source: 'demo' };
 }

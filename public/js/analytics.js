@@ -274,6 +274,14 @@ export function sentiment(c, { breadth = null, options = null } = {}) {
 
 // ---------- options ----------
 // chain.strikes: [{k, ceOI, peOI, ceChg, peChg}]
+// One option-chain strike: open interest, change in OI, volume, last price, its change and implied volatility
+// (in %) for the call (ce) and the put (pe). Missing numbers become null.
+export function chainRow(k, ce = {}, pe = {}) {
+  const n = (x) => (Number.isFinite(x) ? x : null);
+  const side = (o, p) => ({ [p + 'OI']: n(o.oi) || 0, [p + 'Chg']: n(o.chg) || 0, [p + 'Vol']: n(o.vol), [p + 'Ltp']: n(o.ltp), [p + 'LtpChg']: n(o.ltpChg), [p + 'IV']: n(o.iv) });
+  return { k, ...side(ce, 'ce'), ...side(pe, 'pe') };
+}
+
 export function optionsSummary(chain) {
   if (!chain || !chain.strikes || !chain.strikes.length) return null;
   const s = chain.strikes;

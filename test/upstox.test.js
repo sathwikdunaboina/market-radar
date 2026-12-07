@@ -72,6 +72,10 @@ test('parse candles, quotes and option chain responses', () => {
   ] });
   assert.equal(oc.expiry, '2026-12-08'); assert.equal(oc.underlying, 26020);
   assert.deepEqual(oc.strikes.map((s) => [s.k, s.ceOI, s.peOI, s.ceChg, s.peChg]), [[26000, 200, 400, 0, 100], [26100, 300, 100, 50, -20]]);
+  const full = normalizeUpstoxChain('RELIANCE', { data: [{ expiry: '2026-12-29', strike_price: 1400, underlying_spot_price: 1412,
+    call_options: { market_data: { oi: 5000, prev_oi: 4000, ltp: 31.5, close_price: 28, volume: 12000 }, option_greeks: { iv: 24.1, delta: 0.55 } },
+    put_options: { market_data: { oi: 3000, prev_oi: 3500, ltp: 0, close_price: 15, volume: 0 }, option_greeks: { iv: 0 } } }] });
+  assert.deepEqual(full.strikes[0], { k: 1400, ceOI: 5000, ceChg: 1000, ceVol: 12000, ceLtp: 31.5, ceLtpChg: 3.5, ceIV: 24.1, peOI: 3000, peChg: -500, peVol: 0, peLtp: null, peLtpChg: null, peIV: null });
 });
 
 // ---- end to end: our server against a fake Upstox ----
@@ -142,6 +146,20 @@ test('log in through Upstox, then serve Upstox prices, candles and options', { t
 
   const o = await j('/api/options?symbol=NIFTY');
   assert.equal(o.source, 'upstox'); assert.equal(o.strikes.length, 3); assert.equal(o.underlying, 26100);
+  const DAY = 86400000, near = istDateKey(Date.now() + 3 * DAY), far = istDateKey(Date.now() + 10 * DAY);
+  assert.equal(o.expiry, near); assert.deepEqual(o.expiries, [near, far], 'past expiries are dropped');
+
+  const s1 = await j('/api/options?symbol=aaa'); // F&O stock, lower case on purpose
+  assert.equal(s1.source, 'upstox'); assert.equal(s1.symbol, 'AAA'); assert.equal(s1.expiry, near); assert.equal(s1.lot, 500);
+  assert.equal(s1.strikes.length, 5); assert.equal(s1.underlying, 110);
+  assert.deepEqual([s1.strikes[0].ceLtp, s1.strikes[0].ceLtpChg, s1.strikes[0].ceVol, s1.strikes[0].ceIV], [10, 6, 1000, 20]);
+  const s2 = await j(`/api/options?symbol=AAA&expiry=${far}`);
+  assert.equal(s2.expiry, far); assert.equal(s2.strikes[0].ceLtp, 20, 'the chosen expiry is fetched');
+  const s3 = await j('/api/options?symbol=AAA&expiry=2001-01-01');
+  assert.equal(s3.expiry, near, 'an expiry that is not listed falls back to the nearest');
+  const no = await get('/api/options?symbol=ZZZ');
+  assert.equal(no.status, 404); assert.match((await no.json()).error, /not in F&O/);
+  assert.equal((await get('/api/options?symbol=NIFTY&expiry=next')).status, 400);
 
   // The feed URL refuses connections, so the server must fall back to polling quotes.
   const h2 = await until(async () => { const h = await j('/api/health'); return h.upstox.feed === 'poll' && h; });

@@ -7,6 +7,7 @@ A self-hosted scanner for the Indian stock market (NSE, plus the Sensex), in the
 | **Sectors** | Heatmap of ~240 NSE stocks, including every F&O stock, grouped into 22 sectors (tile size = turnover or size of move, colour = % change). Switch the heatmap to **F&O only** to see just the F&O stocks, each once in its sector. Also a sector strength ranking, most active stocks, and a sortable, searchable table per sector with LTP, % change, relative volume (RVol) and a signal arrow; the **F&O** table lists all F&O stocks and comes first. Tap any stock for its daily chart. |
 | **Index sentiment** | Intraday candles for Nifty 50, Bank Nifty, Fin Nifty or Sensex (1m / 3m / 5m / 15m) with VWAP and EMA 21, a buy/sell sentiment dial built from 8 indicators, and an open-interest-by-strike chart with PCR, max pain, support and resistance from the option chain (Upstox, or NSE without it). |
 | **Swing scanner** | 10-day breakouts, 50-day breakouts and a reversal radar from daily candles, as cards with sparklines and % move since the signal. Filter to **F&O only** for stocks you can trade in futures and options. |
+| **Option chain** | Full chain for Nifty, Bank Nifty, Fin Nifty, Sensex and every F&O stock: calls and puts side by side with OI (and bars), change in OI, volume, IV, LTP and its change, in-the-money shading, the spot price line, and totals. Pick any expiry; show ±10, ±20 or all strikes. Above the table: put-call ratio, max pain, ATM IV, and support and resistance from the highest put and call OI, plus the lot size from Upstox. Open it from the tab, from a stock's popup (**Option chain** button) or from the OI panel on Index sentiment. |
 | **Alert bot** | New 10-day and 50-day breakouts and reversals appear in the alerts panel, as browser notifications, and optionally in Telegram. |
 
 No dependencies: just Node.js 18 or newer (22 or newer for Upstox tick streaming).
@@ -118,7 +119,7 @@ All of this lives in `public/js/analytics.js`, shared by the browser and the bot
 
 - **NSE stocks and indices**: Upstox when you are logged in (real-time). Otherwise the Yahoo Finance chart API: free, but delayed (typically up to 15 minutes for NSE) and unofficial.
 - **F&O stock list**: NSE's lot-size file, else Upstox's instruments file, else `universe.json` (see above).
-- **Option chain**: Upstox when logged in, nearest expiry. Otherwise nseindia.com, which frequently blocks automated requests; when it does, the OI panel says so and retries. Sensex options need Upstox.
+- **Option chain**: Upstox when logged in, for indices and F&O stocks and any listed expiry. Otherwise nseindia.com, which frequently blocks automated requests; when it does, the chain says so and retries on the next refresh. Sensex options need Upstox.
 - Exchange holidays are not modelled.
 - Without the server (for example, the hosted preview) the page runs on simulated data and labels it as such everywhere.
 

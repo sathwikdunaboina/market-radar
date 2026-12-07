@@ -17,7 +17,7 @@ const crore = (x) => (x >= 1e7 ? '₹' + (x / 1e7).toLocaleString('en-IN', { max
 // Broad lists (Nifty 50, F&O, ...) overlap the industry sectors; a stock's home sector is its first industry one.
 const isBroad = (s) => !!(s && (s.broad || s.fno || ['Nifty 50', 'Sensex', 'Mid Select'].includes(s.name)));
 const fnoList = () => new Set((U.sectors.find((s) => s.fno) || { stocks: [] }).stocks);
-const VIEWS = ['sectors', 'sentiment', 'swing'];
+const VIEWS = ['sectors', 'sentiment', 'swing', 'chain'];
 
 function heat(p) {
   const t = Math.max(-1, Math.min(1, p / 3)), k = Math.abs(t) ** 0.75;
@@ -34,13 +34,13 @@ let U;
 const sectorOf = {}, primary = {};
 const S = {
   market: null, snaps: {}, idxSnaps: {}, sums: [], swing: null,
-  sizeBy: 'turnover', heatScope: 'all', swingScope: 'all', sort: {}, query: {},
+  sizeBy: 'turnover', heatScope: 'all', swingScope: 'all', chainSym: 'NIFTY', chainExp: '', chainRange: 10, sort: {}, query: {},
   idx: 'NIFTY', idxTf: '5m',
   swingFilter: { bo10: 'all', bo50: 'all', rev: 'all' }, swingAll: {},
   seen: new Set(), primedSwing: false, alerts: [], unread: 0,
   view: 'sectors', modalSym: null, lastServerAlert: 0, busy: {}, lastIdxKey: '',
 };
-const PREF_KEYS = ['sizeBy', 'heatScope', 'swingScope', 'idx', 'idxTf'];
+const PREF_KEYS = ['sizeBy', 'heatScope', 'swingScope', 'idx', 'idxTf', 'chainSym', 'chainRange'];
 function loadPrefs() { try { Object.assign(S, JSON.parse(localStorage.getItem('mr-prefs') || '{}')); } catch { /* storage unavailable */ } }
 function savePrefs() { try { localStorage.setItem('mr-prefs', JSON.stringify(Object.fromEntries(PREF_KEYS.map((k) => [k, S[k]])))); } catch { /* ignore */ } }
 const once = (key, fn) => async (...a) => { if (S.busy[key]) return; S.busy[key] = true; try { await fn(...a); } catch (e) { console.error(e); } finally { S.busy[key] = false; } };
@@ -115,6 +115,10 @@ function buildStatic() {
   zoomBind($('#idx-chart').closest('.panel'), S.idxChart);
   // swing
   buildSwing();
+  // option chain
+  buildChain();
+  $('#oi-full').addEventListener('click', () => showChain(S.idx));
+  $('#m-chain').addEventListener('click', () => { const sym = S.modalSym; closeModal(); showChain(sym); });
   // drawer, modal, tooltips
   $('#bell').addEventListener('click', () => { const d = $('#drawer'); d.hidden = !d.hidden; if (!d.hidden) { S.unread = 0; renderBell(); } });
   $('#drawer-x').addEventListener('click', () => { $('#drawer').hidden = true; });
@@ -159,6 +163,7 @@ function route() {
 }
 function refreshView() {
   if (S.view === 'sentiment') return refreshSentiment();
+  if (S.view === 'chain') return refreshChain();
 }
 
 // ---------------- market ----------------
@@ -353,6 +358,7 @@ function renderModal(fresh) {
   if (!c || !s) return;
   $('#m-title').textContent = sym;
   $('#m-sub').textContent = (sectorOf[sym] || []).join(', ');
+  $('#m-chain').hidden = !fnoList().has(sym);
   const prior = c.slice(0, -1), hh = (n) => Math.max(...prior.slice(-n).map((x) => x[2])), ll = (n) => Math.min(...prior.slice(-n).map((x) => x[3]));
   const r = A.rsi(c.map((x) => x[4]), 14).at(-1);
   $('#m-stats').innerHTML = [
@@ -411,7 +417,7 @@ function renderOI(opt, os, ix) {
     return;
   }
   $('#oi-src').hidden = false; srcTag('#oi-src', opt.source);
-  $('#oi-exp').textContent = `${opt.symbol} expiry ${opt.expiry}`;
+  $('#oi-exp').textContent = `${opt.symbol} expiry ${fExp(opt.expiry)}`;
   const st = [...opt.strikes].sort((a, b) => a.k - b.k);
   let ai = 0; st.forEach((x, i) => { if (Math.abs(x.k - opt.underlying) < Math.abs(st[ai].k - opt.underlying)) ai = i; });
   const rows = st.slice(Math.max(0, ai - 10), ai + 11).reverse();
@@ -424,7 +430,7 @@ function renderOI(opt, os, ix) {
   $('#oi-stats').innerHTML = !os ? '' : [
     ['Put-call ratio', os.pcr.toFixed(2)], ['Max pain', F(os.maxPain, 0)], ['Total put OI', lakh(os.totalPE)], ['Total call OI', lakh(os.totalCE)],
     ['Support (put OI)', os.support.map((k) => F(k, 0)).join(', ')], ['Resistance (call OI)', os.resistance.map((k) => F(k, 0)).join(', ')],
-  ].map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('') + `<p>${esc(ix.name)} at ${esc(F(opt.underlying))}. Blue strike is at the money; outlined strike is max pain. OI in lakh contracts for the nearest expiry.</p>`;
+  ].map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('') + `<p>${esc(ix.name)} at ${esc(F(opt.underlying))}. Blue strike is at the money; outlined strike is max pain. OI in lakhs for the nearest expiry.</p>`;
 }
 
 // ---------------- swing ----------------
@@ -496,6 +502,118 @@ function swingAlerts() {
   fresh.forEach(([text, dir]) => pushAlert(text, dir, Date.now(), true));
   if (fresh.length) announce(fresh.length > 1 ? `${fresh[0][0]}, and ${fresh.length - 1} more in alerts` : fresh[0][0], fresh[0][1]);
   S.primedSwing = true;
+}
+
+// ---------------- option chain ----------------
+const fExpF = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+function fExp(iso) { const t = Date.parse(String(iso) + 'T00:00:00Z'); return Number.isFinite(t) ? fExpF.format(t) : String(iso || ''); }
+// Quantities in Indian units: 12.4 K, 3.25 L, 1.10 Cr.
+function qty(x, sign = false) {
+  if (x == null || !Number.isFinite(x)) return '–';
+  const a = Math.abs(x), s = x < 0 ? '−' : sign && x > 0 ? '+' : '';
+  return s + (a >= 1e7 ? (a / 1e7).toFixed(2) + ' Cr' : a >= 1e5 ? (a / 1e5).toFixed(2) + ' L' : a >= 1e3 ? (a / 1e3).toFixed(1) + ' K' : String(Math.round(a)));
+}
+const px2 = (x) => (x == null || !Number.isFinite(x) ? '–' : F(x));
+const chg2 = (x) => (x == null || !Number.isFinite(x) ? '–' : (x > 0 ? '+' : x < 0 ? '−' : '') + F(Math.abs(x)));
+const ivF = (x) => (x == null || !Number.isFinite(x) || x <= 0 ? '–' : x.toFixed(1));
+const NARROW = matchMedia('(max-width:760px)');
+NARROW.addEventListener('change', () => { if (S.chain) renderChain(S.chain); });
+const chainName = (sym) => { const ix = U.indices.find((x) => x.id === sym); return ix ? ix.name : sym; };
+
+function buildChain() {
+  const idx = U.indices.filter((x) => !x.tickerOnly);
+  $('#ch-idx').innerHTML = idx.map((x) => `<button data-id="${esc(x.id)}">${esc(x.name)}</button>`).join('');
+  $('#ch-list').innerHTML = [...fnoList()].sort().map((s) => `<option value="${esc(s)}"></option>`).join('');
+  $('#ch-idx').addEventListener('click', (e) => { const b = e.target.closest('[data-id]'); if (b) showChain(b.dataset.id); });
+  const inp = $('#ch-sym');
+  const pick = () => {
+    const v = inp.value.trim().toUpperCase();
+    if (!v) return;
+    if (fnoList().has(v) || idx.some((x) => x.id === v)) { inp.classList.remove('bad'); showChain(v); }
+    else inp.classList.add('bad');
+  };
+  inp.addEventListener('change', pick);
+  inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') pick(); });
+  inp.addEventListener('input', () => inp.classList.remove('bad'));
+  $('#ch-exp').addEventListener('change', (e) => { S.chainExp = e.target.value; refreshChain(); });
+  $$('#ch-range [data-n]').forEach((b) => b.classList.toggle('on', +b.dataset.n === S.chainRange));
+  $('#ch-range').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-n]'); if (!b) return;
+    S.chainRange = +b.dataset.n; savePrefs();
+    $$('#ch-range [data-n]').forEach((x) => x.classList.toggle('on', x === b));
+    if (S.chain) renderChain(S.chain);
+  });
+}
+function showChain(sym) {
+  if (sym !== S.chainSym) { S.chainSym = sym; S.chainExp = ''; S.chain = null; savePrefs(); }
+  if (location.hash !== '#chain') location.hash = '#chain'; // route() loads it
+  else refreshChain();
+}
+const refreshChain = once('chain', async () => {
+  const sym = S.chainSym, isIdx = U.indices.some((x) => x.id === sym);
+  $$('#ch-idx [data-id]').forEach((b) => b.classList.toggle('on', b.dataset.id === sym));
+  const inp = $('#ch-sym'); if (document.activeElement !== inp) inp.value = isIdx ? '' : sym;
+  const exp = S.chainExp, opt = await getOptions(sym, exp || undefined);
+  if (sym !== S.chainSym || exp !== S.chainExp) { setTimeout(refreshChain, 0); return; } // changed while loading: load the new choice
+  S.chain = { sym, ...opt };
+  renderChain(S.chain);
+});
+function renderChain(opt) {
+  const sym = opt.sym, name = chainName(sym), tbl = $('#ch-tbl');
+  $('#ch-title').textContent = `${name} option chain`;
+  if (opt.unavailable || !opt.strikes || !opt.strikes.length) {
+    tbl.innerHTML = `<tbody><tr><td class="empty">${esc(opt.reason || 'Option chain unavailable.')}</td></tr></tbody>`;
+    $('#ch-figs').innerHTML = ''; $('#ch-exp').innerHTML = ''; $('#ch-src').hidden = true; $('#ch-note').textContent = ''; $('#ch-foot').textContent = '';
+    return;
+  }
+  const st = opt.strikes, os = A.optionsSummary(opt);
+  const snap = S.idxSnaps[sym] || S.snaps[sym];
+  const spot = Number.isFinite(opt.underlying) && opt.underlying > 0 ? opt.underlying : snap ? snap.price : NaN;
+  let ai = 0; st.forEach((x, i) => { if (Math.abs(x.k - spot) < Math.abs(st[ai].k - spot)) ai = i; });
+  const n = S.chainRange, rows = n ? st.slice(Math.max(0, ai - n), ai + n + 1) : st;
+  const mx = Math.max(1, ...rows.flatMap((r) => [r.ceOI || 0, r.peOI || 0]));
+  const atm = st[ai], atmIV = [atm.ceIV, atm.peIV].filter((x) => x > 0);
+  const days = Math.max(0, Math.round((Date.parse(opt.expiry + 'T15:30:00+05:30') - Date.now()) / 86400000));
+  // expiry picker
+  const exps = (opt.expiries && opt.expiries.length ? opt.expiries : [opt.expiry]).filter(Boolean);
+  $('#ch-exp').innerHTML = exps.map((e) => `<option value="${esc(e)}" ${e === opt.expiry ? 'selected' : ''}>${esc(fExp(e))}</option>`).join('');
+  $('#ch-sub').textContent = `Expiry ${fExp(opt.expiry)}, ${days === 0 ? 'today' : days === 1 ? '1 day left' : days + ' days left'}. Calls on the left, puts on the right. Shaded cells are in the money.`;
+  $('#ch-figs').innerHTML = [
+    fig(name, F(spot), snap ? P(snap.pct) : '', snap ? cls(snap.pct) : ''),
+    os ? fig('Put-call ratio', Number.isFinite(os.pcr) ? os.pcr.toFixed(2) : '–', os.pcr > 1.2 ? 'puts heavy' : os.pcr < 0.7 ? 'calls heavy' : 'balanced') : '',
+    os ? fig('Max pain', F(os.maxPain, 0), `${P((os.maxPain / spot - 1) * 100)} from spot`) : '',
+    atmIV.length ? fig('ATM IV', (atmIV.reduce((a, b) => a + b, 0) / atmIV.length).toFixed(1) + '%', `strike ${F(atm.k, 0)}`) : '',
+    os ? fig('Support / resistance', `${F(os.support[0], 0)} / ${F(os.resistance[0], 0)}`, 'highest put / call OI') : '',
+  ].join('');
+  $('#ch-h').textContent = `${opt.symbol || sym} ${fExp(opt.expiry)}`;
+  $('#ch-src').hidden = false; srcTag('#ch-src', opt.source);
+  $('#ch-note').textContent = opt.lot ? `Lot size ${opt.lot}` : '';
+  // table
+  const span = NARROW.matches ? 3 : 6; // Volume, IV and Chg are hidden on narrow screens
+  const head = `<thead><tr><th colspan="${span}">Calls</th><th class="k"></th><th colspan="${span}">Puts</th></tr><tr>
+    <th>OI</th><th>Chg OI</th><th class="ox">Volume</th><th class="ox">IV</th><th>LTP</th><th class="ox">Chg</th><th class="k">Strike</th>
+    <th class="pe ox">Chg</th><th class="pe">LTP</th><th class="pe ox">IV</th><th class="pe ox">Volume</th><th class="pe">Chg OI</th><th class="pe">OI</th></tr></thead>`;
+  const cell = (side, itm, cls2, v, extra = '') => `<td class="${side}${itm ? ' itm' : ''} ${cls2}">${extra}${v}</td>`;
+  let spotDone = false;
+  const body = rows.map((r) => {
+    let pre = '';
+    if (!spotDone && Number.isFinite(spot) && r.k > spot) { spotDone = true; pre = `<tr class="spot"><td colspan="${span * 2 + 1}">${esc(name)} ${esc(F(spot))}</td></tr>`; }
+    const ci = r.k < spot, pi = r.k > spot;
+    const bar = (v) => `<i style="width:${(((v || 0) / mx) * 100).toFixed(1)}%"></i>`;
+    return pre + `<tr class="${r === atm ? 'atm' : ''} ${os && r.k === os.maxPain ? 'mp' : ''}">` +
+      cell('ce', ci, 'oi', `<span>${qty(r.ceOI)}</span>`, bar(r.ceOI)) + cell('ce', ci, cls(r.ceChg), qty(r.ceChg, true)) + cell('ce', ci, 'ox', qty(r.ceVol)) +
+      cell('ce', ci, 'ox', ivF(r.ceIV)) + cell('ce', ci, 'ltp', px2(r.ceLtp)) + cell('ce', ci, 'ox ' + cls(r.ceLtpChg), chg2(r.ceLtpChg)) +
+      `<td class="k">${esc(F(r.k, r.k % 1 ? 2 : 0))}</td>` +
+      cell('pe', pi, 'ox ' + cls(r.peLtpChg), chg2(r.peLtpChg)) + cell('pe', pi, 'ltp', px2(r.peLtp)) + cell('pe', pi, 'ox', ivF(r.peIV)) +
+      cell('pe', pi, 'ox', qty(r.peVol)) + cell('pe', pi, cls(r.peChg), qty(r.peChg, true)) + cell('pe', pi, 'oi', `<span>${qty(r.peOI)}</span>`, bar(r.peOI)) + '</tr>';
+  }).join('') + (!spotDone && Number.isFinite(spot) ? `<tr class="spot"><td colspan="${span * 2 + 1}">${esc(name)} ${esc(F(spot))}</td></tr>` : '');
+  const sum = (k) => st.reduce((a, r) => a + (r[k] || 0), 0);
+  const foot = `<tfoot><tr><td>${qty(sum('ceOI'))}</td><td class="${cls(sum('ceChg'))}">${qty(sum('ceChg'), true)}</td><td class="ox">${qty(sum('ceVol'))}</td><td class="ox"></td><td></td><td class="ox"></td>
+    <td class="k">Total</td><td class="pe ox"></td><td class="pe"></td><td class="pe ox"></td><td class="pe ox">${qty(sum('peVol'))}</td><td class="pe ${cls(sum('peChg'))}">${qty(sum('peChg'), true)}</td><td class="pe">${qty(sum('peOI'))}</td></tr></tfoot>`;
+  const keep = tbl.closest('.chain-wrap').scrollTop;
+  tbl.innerHTML = head + `<tbody>${body}</tbody>` + foot;
+  tbl.closest('.chain-wrap').scrollTop = keep;
+  $('#ch-foot').textContent = `${n ? `Showing ${rows.length} of ${st.length} strikes around the money.` : `All ${st.length} strikes.`} Blue strike is at the money; outlined strike is max pain. Totals cover every strike for this expiry. IV in %.`;
 }
 
 function pushAlert(text, dir, t = Date.now(), quiet = false) {

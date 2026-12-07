@@ -252,13 +252,19 @@ async function intradayCandles(id, interval) {
   const { candles } = await cached(`y:${ysym}:${yi}`, 20000, () => yahooChart(ysym, { range: '5d', interval: yi }));
   return { candles: interval === '3m' ? resample(candles, 3) : candles, source: 'yahoo' };
 }
-async function optionChain(ix) {
-  if (up.ready && ix.upstox) {
-    try { return { ...(await cached(`uo:${ix.id}`, 15000, () => up.optionChain(ix.upstox, ix.nse || ix.id))), source: 'upstox' }; }
-    catch (e) { console.warn(`[upstox] options ${ix.id}: ${e.message}`); }
+// Option chain for an index (NIFTY, ...) or an F&O stock (RELIANCE, ...): Upstox when logged in, else NSE.
+async function optionChain(id, expiry) {
+  const ix = universe.indices.find((x) => x.id === id && !x.tickerOnly);
+  const stock = !ix && fnoGroup && fnoGroup.stocks.includes(id) ? id : null;
+  const no = (msg) => Object.assign(new Error(msg), { status: 404 });
+  if (!ix && !stock) throw no(STOCKS.includes(id) ? `${id} is not in F&O, so it has no options.` : 'No option chain for this symbol.');
+  const name = ix ? ix.nse || ix.id : stock, key = ix ? ix.upstox : keyOf['stocks:' + stock];
+  if (up.ready && key) {
+    try { return { ...(await cached(`uo:${key}:${expiry || ''}`, 15000, () => up.optionChain(key, name, expiry))), source: 'upstox' }; }
+    catch (e) { console.warn(`[upstox] options ${id}: ${e.message}`); }
   }
-  if (!ix.nse) throw Object.assign(new Error(`${ix.name} options trade on BSE. Log in to Upstox to see them.`), { status: 404 });
-  return { ...(await cached(`o:${ix.nse}`, 60000, () => nseOptionChain(ix.nse))), source: 'nse' };
+  if (ix && !ix.nse) throw no(`${ix.name} options trade on BSE. Log in to Upstox to see them.`);
+  return { ...(await cached(`o:${name}:${expiry || ''}`, 60000, () => nseOptionChain(name, { equity: !!stock, expiry }))), source: 'nse' };
 }
 
 // ---------- HTTP ----------
@@ -300,9 +306,10 @@ async function api(req, res, url) {
       return send(req, res, 200, { symbol: id, interval, source: r.source, candles: round(r.candles) });
     }
     case '/api/options': {
-      const ix = universe.indices.find((x) => x.id === q.get('symbol'));
-      if (!ix || ix.tickerOnly) return send(req, res, 404, { error: 'No option chain for this index.' });
-      return send(req, res, 200, await optionChain(ix));
+      const expiry = q.get('expiry') || undefined;
+      if (expiry && !/^\d{4}-\d{2}-\d{2}$/.test(expiry)) return send(req, res, 400, { error: 'expiry must look like 2026-12-30' });
+      try { return send(req, res, 200, await optionChain(String(q.get('symbol') || '').toUpperCase(), expiry)); }
+      catch (e) { if (e.status === 404) return send(req, res, 404, { error: e.message }); throw e; }
     }
     case '/api/alerts':
       return send(req, res, 200, { alerts: alertsSince(+q.get('since') || 0) });
