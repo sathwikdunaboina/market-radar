@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { yahooChart, binanceKlines, nseOptionChain, mapLimit } from './lib/providers.js';
 import { Upstox } from './lib/upstox.js';
 import { onMarket, scanCrypto, alertsSince } from './lib/bot.js';
-import { istDateKey, marketStatus, resample } from './public/js/analytics.js';
+import { istDateKey, istParts, marketStatus, resample } from './public/js/analytics.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUB = path.join(ROOT, 'public');
@@ -20,6 +20,7 @@ const PORT = +env.PORT || 8080;
 const HOST = env.HOST || '127.0.0.1';
 const CONCURRENCY = +env.CONCURRENCY || 8;
 const OPEN_REFRESH = (+env.REFRESH_SECONDS || 60) * 1000;
+const CLOSED_REFRESH = (+env.CLOSED_REFRESH_SECONDS || 900) * 1000;
 const universe = JSON.parse(readFileSync(env.UNIVERSE_FILE || path.join(PUB, 'universe.json'), 'utf8'));
 const STOCKS = [...new Set(universe.sectors.flatMap((s) => s.stocks))];
 const BROAD = ['Nifty 50', 'Sensex', 'Mid Select'];
@@ -149,10 +150,16 @@ function refreshMarket() {
   })().catch((e) => console.error('[market]', e)).finally(() => { refreshing = null; });
   return refreshing;
 }
+// Every minute from the 09:00 pre-open to 16:00 (closing prices settle after 15:30); overnight and at weekends nothing changes.
+function tradingHours(now = Date.now()) {
+  const p = istParts(now);
+  return p.dow >= 1 && p.dow <= 5 && p.min >= 9 * 60 && p.min < 16 * 60;
+}
 async function marketLoop() {
+  const t0 = Date.now();
   await refreshMarket();
-  const st = marketStatus();
-  setTimeout(marketLoop, st.open ? OPEN_REFRESH : st.preOpen ? 5 * 60000 : 15 * 60000);
+  const every = tradingHours() ? OPEN_REFRESH : CLOSED_REFRESH;
+  setTimeout(marketLoop, Math.max(5000, every - (Date.now() - t0))); // start to start, so a slow fetch does not stretch the cycle
 }
 
 // Real-time loop for Upstox: keep the tick stream up; poll quotes when it is down or silent.

@@ -54,16 +54,33 @@ async function boot() {
   window.addEventListener('hashchange', route);
   route();
   await refreshMarket();
-  setInterval(refreshMarket, state.live ? 60000 : 5000);
-  setInterval(refreshView, state.live ? 20000 : 5000);
-  setInterval(refreshBoard, state.live ? 60000 : 15000);
   refreshBoard();
-  if (state.live) {
-    pollServerAlerts(); setInterval(pollServerAlerts, 30000);
-    setInterval(pollQuotes, 2000);
-    setInterval(async () => { await refreshHealth(); renderStatus(); }, 30000);
-  }
+  if (state.live) { pollServerAlerts(); setInterval(pollQuotes, 2000); }
+  S.nextAt = Date.now() + refreshMs(); S.checkedAt = Date.now();
+  // One clock drives every refresh. Checking each second also catches up at once when a background tab
+  // (whose timers the browser slows down) comes back into view.
+  setInterval(tick, 1000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
+  $('#tape').addEventListener('click', (e) => { if (e.target.closest('[data-refresh]')) refreshAll(); });
 }
+
+// Live: everything on screen reloads once a minute (Upstox prices also stream in every 2 seconds).
+// Simulated: every 5 seconds, since the simulated session runs a market minute every 4 seconds.
+const refreshMs = () => (state.live ? 60000 : 5000); // state.live is known only after init()
+function tick() {
+  if (Date.now() >= S.nextAt) refreshAll();
+  const el = $('#next-in');
+  if (el) el.textContent = `${Math.max(0, Math.ceil((S.nextAt - Date.now()) / 1000))}s`;
+}
+const refreshAll = once('all', async () => {
+  S.nextAt = Date.now() + refreshMs();
+  const jobs = [refreshMarket(), refreshView(), refreshBoard()];
+  if (state.live) jobs.push(pollServerAlerts(), refreshHealth());
+  await Promise.allSettled(jobs);
+  S.checkedAt = Date.now();
+  S.nextAt = S.checkedAt + refreshMs();
+  renderStatus(); renderTape();
+});
 
 function buildStatic() {
   // sectors
@@ -139,8 +156,8 @@ function route() {
   refreshView();
 }
 function refreshView() {
-  if (S.view === 'sentiment') refreshSentiment();
-  if (S.view === 'crypto') refreshCrypto();
+  if (S.view === 'sentiment') return refreshSentiment();
+  if (S.view === 'crypto') return refreshCrypto();
 }
 
 // ---------------- market ----------------
@@ -187,8 +204,12 @@ function renderTape() {
   });
   const all = Object.values(S.snaps), up = all.filter((s) => s.pct > 0).length, dn = all.filter((s) => s.pct < 0).length;
   items.push(`<div><span class="n">Advances</span><span class="num up">${up}</span><span class="n">Declines</span><span class="num down">${dn}</span></div>`);
-  const when = S.market.source === 'demo' ? `Simulated session ${fT.format(Date.UTC(2000, 0, 1, 3, 45) + simMinute() * 60000)}` : `Updated ${fTS.format(S.market.asOf)} IST`;
-  items.push(`<div><span class="n">${esc(when)}</span></div>`);
+  if (S.market.source === 'demo' && !state.live) items.push(`<div><span class="n">${esc(`Simulated session ${fT.format(Date.UTC(2000, 0, 1, 3, 45) + simMinute() * 60000)}`)}</span></div>`);
+  else {
+    const when = A.marketStatus().open || S.market.source === 'demo' ? `Updated ${fTS.format(S.market.asOf)} IST` : `NSE closed, checked ${fTS.format(S.checkedAt || Date.now())} IST`;
+    const left = Math.max(0, Math.ceil(((S.nextAt || Date.now()) - Date.now()) / 1000));
+    items.push(`<div><span class="n">${esc(when)}</span><span class="n">· next refresh in <span id="next-in" class="num">${left}s</span></span><button class="btn tiny" data-refresh title="Refresh now">Refresh</button></div>`);
+  }
   $('#tape').innerHTML = items.join('');
 }
 

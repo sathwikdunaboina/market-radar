@@ -23,6 +23,8 @@ node server.js
 
 Open <http://localhost:8080>. The first load fetches every symbol from Yahoo Finance and takes 10 to 30 seconds; until then the page shows simulated data with a yellow banner.
 
+The page refreshes everything on screen every minute by itself. The bar under the tabs counts down to the next refresh, and its **Refresh** button reloads straight away. With Upstox connected, prices also stream in between refreshes.
+
 ### Real-time data from Upstox
 
 With an Upstox account, Market Radar streams live ticks over Upstox's market-data WebSocket and uses Upstox for daily and intraday candles and the option chain (Sensex options included). The page shows **Upstox, streaming** in the top-right corner when this is working.
@@ -81,7 +83,8 @@ The bot stays quiet on its first scan after a restart, then sends each new setup
 |---|---|---|
 | `PORT` | 8080 | Web port |
 | `HOST` | 127.0.0.1 | Use `0.0.0.0` to reach it from other devices |
-| `REFRESH_SECONDS` | 60 | Stock refresh while NSE is open (15 min when closed) |
+| `REFRESH_SECONDS` | 60 | How often the server reloads stock prices on weekdays from 09:00 to 16:00 IST |
+| `CLOSED_REFRESH_SECONDS` | 900 | The same overnight and at weekends, when prices do not change |
 | `CONCURRENCY` | 8 | Parallel requests to Yahoo |
 | `ALERT_CRYPTO` | all coins | Comma list for the bot, e.g. `BTCUSDT,ETHUSDT` |
 | `ALERT_TF` | 15m | Bot timeframe: 5m, 15m, 1h, 4h, 1d |
