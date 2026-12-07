@@ -1,7 +1,7 @@
 {
   "name": "market-radar",
   "version": "1.0.0",
-  "description": "NSE sector heatmap, index sentiment, swing scanner and crypto trend signals with an alert bot",
+  "description": "Indian stock market scanner: NSE sector heatmap, index sentiment with option chain, swing scanner and an alert bot",
   "type": "module",
   "private": true,
   "engines": { "node": ">=18" },

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Market Radar server: fetches market data, caches it, serves the web app and runs the alert bot.
-// Sources: Upstox (real-time, after you log in) or Yahoo Finance (delayed) for NSE; Binance for crypto.
+// Sources: Upstox (real-time, after you log in) or Yahoo Finance (delayed) for NSE and BSE.
 // No dependencies; needs Node.js 18+ (22+ for Upstox tick streaming).
 import http from 'node:http';
 import fs from 'node:fs/promises';
@@ -8,9 +8,9 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
-import { yahooChart, binanceKlines, nseOptionChain, mapLimit } from './lib/providers.js';
+import { yahooChart, nseOptionChain, mapLimit } from './lib/providers.js';
 import { Upstox } from './lib/upstox.js';
-import { onMarket, scanCrypto, alertsSince } from './lib/bot.js';
+import { onMarket, alertsSince } from './lib/bot.js';
 import { istDateKey, istParts, marketStatus, resample } from './public/js/analytics.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -197,20 +197,6 @@ async function cached(key, ttl, fn) {
 }
 const round = (c) => c.map((x) => [x[0], +x[1].toFixed(4), +x[2].toFixed(4), +x[3].toFixed(4), +x[4].toFixed(4), Math.round(x[5])]);
 
-const CX_TF = ['5m', '15m', '1h', '4h', '1d'];
-const YH_CX = { '5m': ['5m', '5d'], '15m': ['15m', '5d'], '1h': ['60m', '1mo'], '4h': ['60m', '3mo'], '1d': ['1d', '1y'] };
-async function cryptoKlines(id, tf, limit) {
-  return cached(`cx:${id}:${tf}:${limit}`, 15000, async () => {
-    try { return { candles: await binanceKlines(id, tf, limit), source: 'binance' }; }
-    catch {
-      const coin = universe.crypto.find((x) => x.id === id);
-      const [iv, range] = YH_CX[tf];
-      let { candles } = await yahooChart(coin.yahoo, { range, interval: iv });
-      if (tf === '4h') candles = resample(candles, 240, false);
-      return { candles: candles.slice(-limit), source: 'yahoo' };
-    }
-  });
-}
 async function intradayCandles(id, interval) {
   const mins = { '1m': 1, '3m': 3, '5m': 5, '15m': 15 }[interval];
   const ix = universe.indices.find((x) => x.id === id);
@@ -271,11 +257,6 @@ async function api(req, res, url) {
       if (!['1m', '3m', '5m', '15m'].includes(interval)) return send(req, res, 400, { error: 'interval must be 1m, 3m, 5m or 15m' });
       const r = await intradayCandles(id, interval);
       return send(req, res, 200, { symbol: id, interval, source: r.source, candles: round(r.candles) });
-    }
-    case '/api/crypto/klines': {
-      const id = q.get('symbol'), tf = q.get('interval') || '15m', limit = Math.min(1000, Math.max(50, +q.get('limit') || 300));
-      if (!universe.crypto.some((x) => x.id === id) || !CX_TF.includes(tf)) return send(req, res, 400, { error: 'unknown symbol or interval' });
-      return send(req, res, 200, await cryptoKlines(id, tf, limit));
     }
     case '/api/options': {
       const ix = universe.indices.find((x) => x.id === q.get('symbol'));
@@ -344,11 +325,6 @@ export function start() {
   if (env.NO_FETCH !== '1') {
     marketLoop();
     liveLoop();
-    const coins = (env.ALERT_CRYPTO ? env.ALERT_CRYPTO.split(',') : universe.crypto.map((c) => c.id)).map((id) => universe.crypto.find((c) => c.id === id.trim())).filter(Boolean);
-    const tf = env.ALERT_TF || '15m';
-    const opts = { len: +env.ALERT_LEN || 21, atrLen: 10, mult: +env.ALERT_MULT || 1.5 };
-    const loop = async () => { await scanCrypto((id, t, l) => cryptoKlines(id, t, l).then((r) => r.candles), coins, tf, opts); setTimeout(loop, 60000); };
-    if (env.NO_CRYPTO !== '1') loop();
   }
   return server;
 }

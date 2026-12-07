@@ -22,13 +22,5 @@
     {"name": "Realty", "stocks": ["DLF","GODREJPROP","LODHA","OBEROIRLTY","PRESTIGE","PHOENIXLTD","BRIGADE","SOBHA","ANANTRAJ","NBCC"]},
     {"name": "Cement", "stocks": ["ULTRACEMCO","AMBUJACEM","SHREECEM","ACC","DALBHARAT","JKCEMENT","RAMCOCEM"]},
     {"name": "Mid Select", "stocks": ["AUBANK","AUROPHARMA","BHARATFORG","COFORGE","CUMMINSIND","DIXON","FEDERALBNK","GODREJPROP","HDFCAMC","HINDPETRO","IDFCFIRSTB","INDHOTEL","INDUSTOWER","LUPIN","MARICO","MPHASIS","PERSISTENT","PIIND","POLYCAB","VOLTAS","ASTRAL","SUPREMEIND"]}
-  ],
-  "crypto": [
-    {"id": "BTCUSDT", "name": "Bitcoin", "short": "BTC", "yahoo": "BTC-USD", "demo": 91400},
-    {"id": "ETHUSDT", "name": "Ethereum", "short": "ETH", "yahoo": "ETH-USD", "demo": 3120},
-    {"id": "SOLUSDT", "name": "Solana", "short": "SOL", "yahoo": "SOL-USD", "demo": 138},
-    {"id": "BNBUSDT", "name": "BNB", "short": "BNB", "yahoo": "BNB-USD", "demo": 885},
-    {"id": "XRPUSDT", "name": "XRP", "short": "XRP", "yahoo": "XRP-USD", "demo": 2.08},
-    {"id": "DOGEUSDT", "name": "Dogecoin", "short": "DOGE", "yahoo": "DOGE-USD", "demo": 0.142}
   ]
 }

@@ -20,7 +20,7 @@ test('server serves the app and answers the API without network', async (t) => {
   assert.match(js.headers.get('content-type'), /javascript/);
   assert.equal((await fetch(base + '/api/market')).status, 503, 'no data before the first fetch');
   assert.equal((await fetch(base + '/..%2fserver.js')).status, 403);
-  assert.equal((await fetch(base + '/api/crypto/klines?symbol=NOPE&interval=15m')).status, 400);
+  assert.equal((await fetch(base + '/api/crypto/klines?symbol=BTCUSDT')).status, 404, 'crypto is gone');
   const a = await (await fetch(base + '/api/alerts')).json();
   assert.deepEqual(a.alerts, []);
 });

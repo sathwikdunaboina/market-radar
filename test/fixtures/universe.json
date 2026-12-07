@@ -1,5 +1,4 @@
 {
   "indices": [{"id": "NIFTY", "name": "Nifty 50", "yahoo": "^NSEI", "upstox": "NSE_INDEX|Nifty 50", "nse": "NIFTY", "breadth": "IT", "step": 50, "demo": 26000}],
-  "sectors": [{"name": "IT", "stocks": ["AAA", "BBB", "ZZZ"]}],
-  "crypto": [{"id": "BTCUSDT", "name": "Bitcoin", "short": "BTC", "yahoo": "BTC-USD", "demo": 90000}]
+  "sectors": [{"name": "IT", "stocks": ["AAA", "BBB", "ZZZ"]}]
 }

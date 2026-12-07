@@ -16,7 +16,6 @@
     <a href="#sectors" data-v="sectors">Sectors</a>
     <a href="#sentiment" data-v="sentiment">Index sentiment</a>
     <a href="#swing" data-v="swing">Swing scanner</a>
-    <a href="#crypto" data-v="crypto">Crypto signals</a>
   </nav>
   <div class="status">
     <span class="pill" id="mode">Loading…</span>
@@ -107,40 +106,6 @@
     <div id="swing-sections"></div>
   </section>
 
-  <section class="view" id="v-crypto" hidden>
-    <div class="head">
-      <div>
-        <h1 id="cx-title">Crypto signals</h1>
-        <p class="sub">Trend ribbon: an EMA with an ATR trailing stop. A close through the stop flips the trend and fires a signal.</p>
-      </div>
-      <div class="figs" id="cx-figs"></div>
-    </div>
-    <div class="controls">
-      <div class="seg" id="cx-pick" role="group" aria-label="Coin"></div>
-      <div class="seg" id="cx-tf" role="group" aria-label="Timeframe">
-        <button data-tf="5m">5m</button><button data-tf="15m" class="on">15m</button><button data-tf="1h">1h</button><button data-tf="4h">4h</button><button data-tf="1d">1d</button>
-      </div>
-      <label class="rng">EMA length <input type="range" id="cx-len" min="8" max="60" step="1" value="21"><b id="cx-len-v">21</b></label>
-      <label class="rng">ATR multiple <input type="range" id="cx-mult" min="0.5" max="4" step="0.1" value="1.5"><b id="cx-mult-v">1.5</b></label>
-    </div>
-    <div class="split">
-      <div class="panel">
-        <div class="ph"><h2 id="cx-chart-t">Chart</h2><span class="src" id="cx-src"></span>
-          <div class="zoom"><button data-z="in" aria-label="Zoom in">+</button><button data-z="out" aria-label="Zoom out">−</button><button data-z="reset">Reset</button></div></div>
-        <div class="fig chart" id="cx-chart"></div>
-      </div>
-      <div class="panel">
-        <div class="ph"><h2>Current signal</h2></div>
-        <div id="cx-now"></div>
-        <div class="ph"><h2>Recent signals</h2><span class="note">Held to the next signal, no fees</span></div>
-        <div id="cx-list"></div>
-      </div>
-    </div>
-    <div class="panel">
-      <div class="ph"><h2>Signal board</h2><span class="note" id="board-note">All coins on the same timeframe and settings</span></div>
-      <div class="scroll"><table class="tbl" id="board"></table></div>
-    </div>
-  </section>
 </main>
 
 <footer class="foot">
@@ -159,7 +124,7 @@
   </details>
   <details id="howto">
     <summary>Get live data</summary>
-    <p>Run the bundled server on your computer (Node.js 18 or newer). It pulls NSE prices from Yahoo Finance, crypto from Binance and the option chain from NSE, then serves this page with live numbers:</p>
+    <p>Run the bundled server on your computer (Node.js 18 or newer). It pulls NSE prices from Yahoo Finance and the option chain from NSE, then serves this page with live numbers:</p>
     <pre><code>cd market-radar
 node server.js
 # open http://localhost:8080</code></pre>

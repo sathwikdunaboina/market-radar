@@ -1,4 +1,4 @@
-import { init, state, getMarket, getIndexCandles, getOptions, getCrypto, getServerAlerts, refreshHealth, getQuotes } from './data.js';
+import { init, state, getMarket, getIndexCandles, getOptions, getServerAlerts, refreshHealth, getQuotes } from './data.js';
 import * as A from './analytics.js';
 import { CandleChart, gaugeSVG, sparkSVG } from './charts.js';
 import { simMinute } from './demo.js';
@@ -13,10 +13,9 @@ const fDT = (t) => `${fD.format(t)}, ${fT.format(t)}`;
 const cls = (x) => (x > 0 ? 'up' : x < 0 ? 'down' : 'flat');
 const P = A.pctStr, F = A.fmt;
 const inr = (x) => (Number.isFinite(x) ? '₹' + F(x) : '–');
-const usd = (x) => { if (!Number.isFinite(x)) return '–'; const d = x >= 100 ? 2 : x >= 1 ? 3 : 5; return '$' + x.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d }); };
 const crore = (x) => (x >= 1e7 ? '₹' + (x / 1e7).toLocaleString('en-IN', { maximumFractionDigits: x >= 1e9 ? 0 : 1 }) + ' Cr' : '₹' + (x / 1e5).toFixed(1) + ' L');
 const BROAD = ['Nifty 50', 'Sensex', 'Mid Select'];
-const VIEWS = ['sectors', 'sentiment', 'swing', 'crypto'];
+const VIEWS = ['sectors', 'sentiment', 'swing'];
 
 function heat(p) {
   const t = Math.max(-1, Math.min(1, p / 3)), k = Math.abs(t) ** 0.75;
@@ -34,12 +33,12 @@ const sectorOf = {}, primary = {};
 const S = {
   market: null, snaps: {}, idxSnaps: {}, sums: [], swing: null,
   sizeBy: 'turnover', sort: {}, query: {},
-  idx: 'NIFTY', idxTf: '5m', coin: 'BTCUSDT', coinTf: '15m', len: 21, mult: 1.5,
+  idx: 'NIFTY', idxTf: '5m',
   swingFilter: { bo10: 'all', bo50: 'all', rev: 'all' }, swingAll: {},
-  seen: new Set(), primedSwing: false, primedCrypto: false, alerts: [], unread: 0,
-  view: 'sectors', modalSym: null, lastServerAlert: 0, busy: {}, lastIdxKey: '', lastCxKey: '',
+  seen: new Set(), primedSwing: false, alerts: [], unread: 0,
+  view: 'sectors', modalSym: null, lastServerAlert: 0, busy: {}, lastIdxKey: '',
 };
-const PREF_KEYS = ['sizeBy', 'idx', 'idxTf', 'coin', 'coinTf', 'len', 'mult'];
+const PREF_KEYS = ['sizeBy', 'idx', 'idxTf'];
 function loadPrefs() { try { Object.assign(S, JSON.parse(localStorage.getItem('mr-prefs') || '{}')); } catch { /* storage unavailable */ } }
 function savePrefs() { try { localStorage.setItem('mr-prefs', JSON.stringify(Object.fromEntries(PREF_KEYS.map((k) => [k, S[k]])))); } catch { /* ignore */ } }
 const once = (key, fn) => async (...a) => { if (S.busy[key]) return; S.busy[key] = true; try { await fn(...a); } catch (e) { console.error(e); } finally { S.busy[key] = false; } };
@@ -54,7 +53,6 @@ async function boot() {
   window.addEventListener('hashchange', route);
   route();
   await refreshMarket();
-  refreshBoard();
   if (state.live) { pollServerAlerts(); setInterval(pollQuotes, 2000); }
   S.nextAt = Date.now() + refreshMs(); S.checkedAt = Date.now();
   // One clock drives every refresh. Checking each second also catches up at once when a background tab
@@ -74,7 +72,7 @@ function tick() {
 }
 const refreshAll = once('all', async () => {
   S.nextAt = Date.now() + refreshMs();
-  const jobs = [refreshMarket(), refreshView(), refreshBoard()];
+  const jobs = [refreshMarket(), refreshView()];
   if (state.live) jobs.push(pollServerAlerts(), refreshHealth());
   await Promise.allSettled(jobs);
   S.checkedAt = Date.now();
@@ -101,18 +99,6 @@ function buildStatic() {
   zoomBind($('#idx-chart').closest('.panel'), S.idxChart);
   // swing
   buildSwing();
-  // crypto
-  $('#cx-pick').innerHTML = U.crypto.map((x) => `<button data-id="${esc(x.id)}">${esc(x.short)}</button>`).join('');
-  segBind('#cx-pick', 'id', (v) => { S.coin = v; }, S.coin, refreshCrypto);
-  segBind('#cx-tf', 'tf', (v) => { S.coinTf = v; }, S.coinTf, () => { refreshCrypto(); refreshBoard(); });
-  S.cxChart = new CandleChart($('#cx-chart'), { label: 'Crypto candlestick chart with trend ribbon', priceFmt: (x) => usd(x).slice(1) });
-  zoomBind($('#cx-chart').closest('.panel'), S.cxChart);
-  for (const [id, key] of [['#cx-len', 'len'], ['#cx-mult', 'mult']]) {
-    const inp = $(id); inp.value = S[key]; $(id + '-v').textContent = S[key];
-    inp.addEventListener('input', () => { S[key] = +inp.value; $(id + '-v').textContent = inp.value; savePrefs(); refreshCrypto(); });
-    inp.addEventListener('change', refreshBoard);
-  }
-  $('#board').addEventListener('click', (e) => { const r = e.target.closest('tr[data-id]'); if (!r) return; S.coin = r.dataset.id; savePrefs(); $$('#cx-pick button').forEach((b) => b.classList.toggle('on', b.dataset.id === S.coin)); refreshCrypto(); window.scrollTo({ top: 0, behavior: 'smooth' }); });
   // drawer, modal, tooltips
   $('#bell').addEventListener('click', () => { const d = $('#drawer'); d.hidden = !d.hidden; if (!d.hidden) { S.unread = 0; renderBell(); } });
   $('#drawer-x').addEventListener('click', () => { $('#drawer').hidden = true; });
@@ -157,7 +143,6 @@ function route() {
 }
 function refreshView() {
   if (S.view === 'sentiment') return refreshSentiment();
-  if (S.view === 'crypto') return refreshCrypto();
 }
 
 // ---------------- market ----------------
@@ -388,7 +373,7 @@ const refreshSentiment = once('sent', async () => {
 function srcTag(sel, source) {
   const el = $(sel);
   el.className = 'src ' + (source === 'demo' ? 'demo' : 'live');
-  el.textContent = { demo: 'Simulated', binance: 'Binance', yahoo: 'Yahoo, delayed', upstox: 'Upstox', nse: 'NSE' }[source] || 'Live';
+  el.textContent = { demo: 'Simulated', yahoo: 'Yahoo, delayed', upstox: 'Upstox', nse: 'NSE' }[source] || 'Live';
 }
 function renderOI(opt, os, ix) {
   if (!opt || opt.unavailable) {
@@ -482,65 +467,6 @@ function swingAlerts() {
   S.primedSwing = true;
 }
 
-// ---------------- crypto ----------------
-function ribbonOf(candles) { return A.trendRibbon(candles, { len: S.len, atrLen: 10, mult: S.mult }); }
-function change24h(c) {
-  const last = c.at(-1); if (!last) return NaN;
-  const ref = c.find((x) => x[0] >= last[0] - 86400000);
-  return ref && ref !== last ? (last[4] / ref[1] - 1) * 100 : NaN;
-}
-const refreshCrypto = once('cx', async () => {
-  const coin = U.crypto.find((x) => x.id === S.coin) || U.crypto[0];
-  const { candles, source } = await getCrypto(coin.id, S.coinTf);
-  if (!candles.length) return;
-  const rb = ribbonOf(candles), n = candles.length, last = candles[n - 1], tr = rb.trend[n - 1];
-  const sig = rb.signals.at(-1), pl = sig ? sig.dir * (last[4] / sig.price - 1) * 100 : NaN;
-  $('#cx-title').textContent = sig ? `${coin.name} is in ${tr > 0 ? 'an uptrend' : 'a downtrend'} since ${fDT(sig.t)}, ${P(pl)} on the signal` : `${coin.name}: waiting for the first signal`;
-  const ch = change24h(candles), stop = rb.stop[n - 1], dist = (last[4] / stop - 1) * 100;
-  $('#cx-figs').innerHTML = [
-    fig(coin.short + '/USDT', usd(last[4]), P(ch) + ' in 24h', cls(ch)),
-    fig('Trailing stop', usd(stop), `${P(Math.abs(dist))} away`),
-    fig('Win rate', rb.stats.trades ? Math.round(rb.stats.winRate) + '%' : '–', `${rb.stats.trades} closed signals`),
-    fig('Average signal', rb.stats.trades ? P(rb.stats.avg) : '–', 'per closed signal', cls(rb.stats.avg)),
-  ].join('');
-  $('#cx-chart-t').textContent = `${coin.short}/USDT, ${S.coinTf}`;
-  srcTag('#cx-src', source);
-  const up = '#22a861', dn = '#e5484d', key = coin.id + S.coinTf;
-  S.cxChart.set({
-    candles, keepView: key === S.lastCxKey,
-    band: { a: rb.basis, b: rb.stop, colorAt: (i) => (rb.trend[i] > 0 ? 'rgba(34,168,97,.16)' : 'rgba(229,72,77,.16)') },
-    lines: [{ values: rb.basis, colorAt: (i) => (rb.trend[i] > 0 ? up : dn), width: 2, label: `EMA ${S.len}`, legendColor: '#95a1b1' }, { values: rb.stop, colorAt: (i) => (rb.trend[i] > 0 ? up : dn), width: 1, label: `Stop ${S.mult}× ATR`, legendColor: '#95a1b1' }],
-    markers: rb.signals.map((s) => ({ idx: s.idx, dir: s.dir, text: s.dir > 0 ? 'Buy' : 'Sell' })),
-  });
-  S.lastCxKey = key;
-  $('#cx-now').innerHTML = sig ? `<div class="now">
-      <div class="big"><span class="tag ${sig.dir > 0 ? 'bull' : 'bear'}">${sig.dir > 0 ? 'Long' : 'Short'}</span><b class="${cls(pl)}">${esc(P(pl))}</b></div>
-      <div><span>Signal</span><strong>${esc(fDT(sig.t))}</strong></div><div><span>Entry</span><strong>${esc(usd(sig.price))}</strong></div>
-      <div><span>Now</span><strong>${esc(usd(last[4]))}</strong></div><div><span>Stop</span><strong>${esc(usd(stop))}</strong></div>
-      <div><span>Bars in trade</span><strong>${n - 1 - sig.idx}</strong></div><div><span>Risk to stop</span><strong>${esc(P(Math.abs(dist)))}</strong></div></div>`
-    : '<p class="empty">No signal in this window yet.</p>';
-  const recent = rb.signals.slice(-8).reverse();
-  $('#cx-list').innerHTML = `<ul class="slist">${recent.map((s) => `<li><span class="tag ${s.dir > 0 ? 'bull' : 'bear'}">${s.dir > 0 ? 'Buy' : 'Sell'}</span><span><span class="num">${esc(usd(s.price))}</span><br><span class="when">${esc(fDT(s.t))}</span></span><span class="num ${cls(s.result)}">${esc(P(s.result))}${s.open ? ' open' : ''}</span></li>`).join('')}</ul>`;
-});
-const refreshBoard = once('board', async () => {
-  const res = await Promise.all(U.crypto.map(async (coin) => ({ coin, ...(await getCrypto(coin.id, S.coinTf)) })));
-  $('#board-note').textContent = `All coins on ${S.coinTf} candles with EMA ${S.len} and a ${S.mult}× ATR stop`;
-  $('#board').innerHTML = `<thead><tr><th>Coin</th><th>Price</th><th>24h</th><th>Trend</th><th>Since</th><th>On signal</th></tr></thead><tbody>${res.map(({ coin, candles }) => {
-    if (!candles.length) return '';
-    const rb = ribbonOf(candles), n = candles.length, last = candles[n - 1], tr = rb.trend[n - 1], sig = rb.signals.at(-1);
-    // Alert only on signals from closed candles: the forming candle can still flip back.
-    const closed = rb.signals.filter((s) => s.idx < n - 1).at(-1);
-    if (closed) {
-      const key = `cx:${coin.id}:${S.coinTf}:${closed.t}:${closed.dir}`;
-      if (!S.seen.has(key)) { S.seen.add(key); if (S.primedCrypto && closed.idx >= n - 3) pushAlert(`${coin.short} ${closed.dir > 0 ? 'buy' : 'sell'} signal on ${S.coinTf} at ${usd(closed.price)}`, closed.dir); }
-    }
-    const ch = change24h(candles), pl = sig ? sig.dir * (last[4] / sig.price - 1) * 100 : NaN;
-    return `<tr data-id="${esc(coin.id)}"><td class="sym">${esc(coin.short)} <span class="note">${esc(coin.name)}</span></td><td>${esc(usd(last[4]))}</td><td class="${cls(ch)}">${esc(P(ch))}</td><td><span class="tag ${tr > 0 ? 'bull' : 'bear'}">${tr > 0 ? 'Up' : 'Down'}</span></td><td>${sig ? esc(fDT(sig.t)) : '–'}</td><td class="${cls(pl)}">${esc(P(pl))}</td></tr>`;
-  }).join('')}</tbody>`;
-  S.primedCrypto = true;
-});
-
-// ---------------- alerts ----------------
 function pushAlert(text, dir, t = Date.now(), quiet = false) {
   S.alerts.unshift({ text, dir, t }); S.alerts.length = Math.min(S.alerts.length, 100);
   if ($('#drawer').hidden) S.unread++;
@@ -554,7 +480,7 @@ function announce(text, dir) {
 }
 function renderBell() { const b = $('#bell-n'); b.hidden = !S.unread; b.textContent = S.unread > 99 ? '99+' : S.unread; }
 function renderAlerts() {
-  $('#alerts').innerHTML = S.alerts.length ? S.alerts.map((a) => `<li class="${a.dir > 0 ? 'up' : 'down'}"><time>${esc(fDT(a.t))}</time>${esc(a.text)}</li>`).join('') : '<li class="note">No alerts yet. New breakouts and crypto signals appear here as they happen.</li>';
+  $('#alerts').innerHTML = S.alerts.length ? S.alerts.map((a) => `<li class="${a.dir > 0 ? 'up' : 'down'}"><time>${esc(fDT(a.t))}</time>${esc(a.text)}</li>`).join('') : '<li class="note">No alerts yet. New breakouts and reversals appear here as they happen.</li>';
 }
 function toast(text, kind = '') {
   const el = document.createElement('div'); el.className = 'toast ' + kind; el.textContent = text;

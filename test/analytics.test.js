@@ -101,9 +101,6 @@ test('demo data has the live API shapes', () => {
   const sw = A.swingScan(m.stocks);
   assert.ok(Object.values(snaps).length === syms.size);
   assert.ok(sw.bo10.length > 0, 'demo produces some 10-day breakouts');
-  const k = demo.cryptoKlines(universe, 'BTCUSDT', '15m', 300);
-  assert.equal(k.length, 300);
-  assert.ok(k.every((x) => x[2] >= Math.max(x[1], x[4]) - 1e-9 && x[3] <= Math.min(x[1], x[4]) + 1e-9));
   const oc = demo.optionChain(universe, 'NIFTY');
   assert.equal(oc.strikes.length, 31);
   assert.equal(demo.optionChain(universe, 'SENSEX'), null);

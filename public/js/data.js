@@ -3,7 +3,6 @@ import * as demo from './demo.js';
 import { lastSession, resample } from './analytics.js';
 
 export const state = { live: false, universe: null, health: null };
-let directBinance = true; // browser -> Binance public data, works when the page is served from a normal origin
 
 async function api(path) {
   const r = await fetch(path, { cache: 'no-store' });
@@ -63,22 +62,6 @@ export async function getOptions(id) {
   }
   const d = demo.optionChain(state.universe, id);
   return d || { unavailable: true, reason: 'Sensex options trade on BSE. With the server running and Upstox connected they appear here.' };
-}
-
-export async function getCrypto(symbol, tf, limit = 300) {
-  if (state.live) {
-    try { const j = await api(`api/crypto/klines?symbol=${symbol}&interval=${tf}&limit=${limit}`); if (j.candles && j.candles.length) return { candles: j.candles, source: j.source || 'live' }; }
-    catch (e) { console.warn(e); }
-  }
-  if (directBinance) {
-    try {
-      const r = await fetch(`https://data-api.binance.vision/api/v3/klines?symbol=${symbol}&interval=${tf}&limit=${limit}`);
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      const rows = await r.json();
-      return { candles: rows.map((k) => [k[0], +k[1], +k[2], +k[3], +k[4], +k[5]]), source: 'binance' };
-    } catch { directBinance = false; }
-  }
-  return { candles: demo.cryptoKlines(state.universe, symbol, tf, limit), source: 'demo' };
 }
 
 export async function getServerAlerts(since = 0) {

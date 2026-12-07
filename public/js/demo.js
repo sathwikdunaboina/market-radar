@@ -161,32 +161,3 @@ export function optionChain(universe, id) {
   const exp = new Date(Date.now() + ((4 - istParts(Date.now()).dow + 7) % 7) * DAY + IST);
   return { symbol: ix.nse, underlying: px, expiry: exp.toISOString().slice(0, 10), strikes, source: 'demo' };
 }
-
-// ---------- crypto ----------
-const MIN = { '5m': 5, '15m': 15, '1h': 60, '4h': 240, '1d': 1440 };
-const DVOL = { BTCUSDT: 0.025, ETHUSDT: 0.035, SOLUSDT: 0.045, BNBUSDT: 0.025, XRPUSDT: 0.04, DOGEUSDT: 0.05 };
-function vnoise(x, seed) {
-  const i = Math.floor(x), f = x - i, s = f * f * (3 - 2 * f);
-  const a = rng(hash(seed + ':' + i))() * 2 - 1, b = rng(hash(seed + ':' + (i + 1)))() * 2 - 1;
-  return a + (b - a) * s;
-}
-// Price as layered value noise of absolute bar index: stable history, trending regimes, any time range.
-export function cryptoKlines(universe, symbol, interval = '15m', limit = 300) {
-  const coin = universe.crypto.find(x => x.id === symbol) || universe.crypto[0];
-  const bar = (MIN[interval] || 15) * 60000, now = Date.now(), last = Math.floor(now / bar);
-  const sigma = (DVOL[coin.id] || 0.03) * Math.sqrt((MIN[interval] || 15) / 1440);
-  const seed = coin.id + interval;
-  const P = [240, 80, 26, 9, 3];
-  const lvl = (i) => P.reduce((s, p, k) => s + sigma * Math.sqrt(p) * 0.9 * vnoise(i / p, seed + k), 0);
-  const anchor = lvl(last);
-  const px = (i) => coin.demo * Math.exp(lvl(i) - anchor);
-  const out = [];
-  for (let i = last - limit + 1; i <= last; i++) {
-    const r = rng(hash(seed + 'b' + i));
-    let o = px(i - 1), c = px(i);
-    if (i === last) { const f = (now % bar) / bar; c = o + (c - o) * f + o * sigma * 0.2 * Math.sin(now / 7000); }
-    const hi = Math.max(o, c) * (1 + Math.abs(gauss(r)) * sigma * 0.5), lo = Math.min(o, c) * (1 - Math.abs(gauss(r)) * sigma * 0.5);
-    out.push([i * bar, o, hi, lo, c, Math.round((1 + Math.abs(c / o - 1) / sigma) * (500 + 900 * r()) * 1e6 / coin.demo)]);
-  }
-  return out;
-}

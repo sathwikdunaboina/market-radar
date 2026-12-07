@@ -63,7 +63,7 @@ function startServer(t, port, env) {
   const files = { UPSTOX_TOKEN_FILE: tmp('token'), UPSTOX_INSTRUMENTS_CACHE: tmp('instruments') };
   const child = spawn(process.execPath, ['server.js'], {
     cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, PORT: String(port), YAHOO: 'off', NO_CRYPTO: '1', UNIVERSE_FILE: path.join(ROOT, 'test/fixtures/universe.json'), UPSTOX_ACCESS_TOKEN: '', ...files, ...env },
+    env: { ...process.env, PORT: String(port), YAHOO: 'off', UNIVERSE_FILE: path.join(ROOT, 'test/fixtures/universe.json'), UPSTOX_ACCESS_TOKEN: '', ...files, ...env },
   });
   const srv = { log: '', files, base: `http://127.0.0.1:${port}` };
   child.stdout.on('data', (d) => (srv.log += d)); child.stderr.on('data', (d) => (srv.log += d));

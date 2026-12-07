@@ -170,16 +170,6 @@ button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid var(-
 .tag.bear{background:color-mix(in srgb,var(--down) 22%,transparent);color:var(--downt)}
 .more{margin-left:auto;background:none;border:0;color:var(--accent);cursor:pointer;font-weight:600;min-height:38px}
 
-/* crypto */
-.now{display:grid;grid-template-columns:1fr 1fr;gap:12px 16px}
-.now .big{grid-column:1/-1;display:flex;align-items:center;gap:12px}
-.now .big b{font:600 26px/1.1 "Space Grotesk",Inter,sans-serif}
-.now div span{display:block;color:var(--muted);font-size:13px}
-.now div strong{font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
-.slist{list-style:none;margin:0;padding:0}
-.slist li{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;align-items:center;padding:7px 0;border-top:1px solid var(--grid);font-size:14px}
-.slist .when{color:var(--muted);font-size:12px}
-
 /* drawer, modal, tooltip, toasts */
 .drawer{position:fixed;top:0;right:0;bottom:0;width:min(400px,100%);background:var(--panel);border-left:1px solid var(--line);z-index:40;padding:16px;display:flex;flex-direction:column;gap:10px;overflow-y:auto}
 .dh{display:flex;align-items:center;gap:10px}

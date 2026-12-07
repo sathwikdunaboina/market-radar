@@ -211,7 +211,7 @@ export function swingScan(stocks, sectorOf = {}) {
   return res;
 }
 
-// ---------- trend ribbon (crypto signals) ----------
+// ---------- trend ribbon (one of the sentiment votes) ----------
 // EMA basis with an ATR trailing stop. The trend flips when price closes through the stop; each flip is a signal.
 export function trendRibbon(c, { len = 21, atrLen = 10, mult = 1.5 } = {}) {
   const n = c.length, cl = c.map(x => x[C]);

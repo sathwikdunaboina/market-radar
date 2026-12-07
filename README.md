@@ -1,14 +1,13 @@
 # Market Radar
 
-A self-hosted market scanner for Indian stocks and crypto, in the spirit of the sector-heatmap tools traders use. It shows:
+A self-hosted scanner for the Indian stock market (NSE, plus the Sensex), in the spirit of the sector-heatmap tools traders use. It shows:
 
 | Screen | What you get |
 |---|---|
 | **Sectors** | Heatmap of ~170 NSE stocks grouped into 15 sectors (tile size = turnover or size of move, colour = % change), sector strength ranking, most active stocks, and a sortable, searchable table per sector with LTP, % change, relative volume (RVol) and a signal arrow. Tap any stock for its daily chart. |
 | **Index sentiment** | Intraday candles for Nifty 50, Bank Nifty, Fin Nifty or Sensex (1m / 3m / 5m / 15m) with VWAP and EMA 21, a buy/sell sentiment dial built from 8 indicators, and an open-interest-by-strike chart with PCR, max pain, support and resistance from the option chain (Upstox, or NSE without it). |
 | **Swing scanner** | 10-day breakouts, 50-day breakouts and a reversal radar from daily candles, as cards with sparklines and % move since the signal. |
-| **Crypto signals** | BTC, ETH, SOL, BNB, XRP, DOGE on 5m to 1d with a trend-ribbon indicator (EMA + ATR trailing stop), buy/sell markers, the current trade, recent signals with hypothetical results, win rate, and a signal board for all coins. |
-| **Alert bot** | New breakouts, reversals and crypto trend flips appear in the alerts panel, as browser notifications, and optionally in Telegram. |
+| **Alert bot** | New 10-day and 50-day breakouts and reversals appear in the alerts panel, as browser notifications, and optionally in Telegram. |
 
 No dependencies: just Node.js 18 or newer (22 or newer for Upstox tick streaming).
 
@@ -86,9 +85,6 @@ The bot stays quiet on its first scan after a restart, then sends each new setup
 | `REFRESH_SECONDS` | 60 | How often the server reloads stock prices on weekdays from 09:00 to 16:00 IST |
 | `CLOSED_REFRESH_SECONDS` | 900 | The same overnight and at weekends, when prices do not change |
 | `CONCURRENCY` | 8 | Parallel requests to Yahoo |
-| `ALERT_CRYPTO` | all coins | Comma list for the bot, e.g. `BTCUSDT,ETHUSDT` |
-| `ALERT_TF` | 15m | Bot timeframe: 5m, 15m, 1h, 4h, 1d |
-| `ALERT_LEN` / `ALERT_MULT` | 21 / 1.5 | Trend-ribbon EMA length and ATR multiple for the bot |
 | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | unset | Turn on Telegram alerts |
 | `UPSTOX_API_KEY` / `UPSTOX_API_SECRET` | unset | Your Upstox app's credentials; turns on the Upstox login |
 | `UPSTOX_REDIRECT_URI` | `http://localhost:PORT/upstox/callback` | Must match the Redirect URL in your Upstox app |
@@ -109,14 +105,13 @@ Edit `public/universe.json`. Sectors are plain lists of NSE symbols (the server 
 - **10 / 50-day breakout**: first daily close above the prior 10 / 50-session high (or below the low), within the last 5 sessions.
 - **Reversal**: RSI(14) under 32 in the previous 3 sessions, then a green candle closing above the prior high (mirror image above 68 for bearish).
 - **Sentiment dial**: average of votes from price vs VWAP, EMA 9 vs 21, RSI 14, MACD histogram, trend ribbon, move since open, member breadth, and put-call ratio. +60 and above is strong buy, +20 buy, −20 to +20 neutral.
-- **Trend ribbon**: EMA of close with an ATR(10) trailing stop that only moves with the trend. A close through the stop flips the trend. Results assume holding until the next signal, with no fees or slippage. Alerts fire only on closed candles.
+- **Trend ribbon** (one of the sentiment votes): EMA 21 of close with a 2× ATR(10) trailing stop that only moves with the trend. A close through the stop flips the trend.
 
 All of this lives in `public/js/analytics.js`, shared by the browser and the bot.
 
 ## Data sources and limits
 
 - **NSE stocks and indices**: Upstox when you are logged in (real-time). Otherwise the Yahoo Finance chart API: free, but delayed (typically up to 15 minutes for NSE) and unofficial.
-- **Crypto**: Binance public market data (falls back to Yahoo).
 - **Option chain**: Upstox when logged in, nearest expiry. Otherwise nseindia.com, which frequently blocks automated requests; when it does, the OI panel says so and retries. Sensex options need Upstox.
 - Exchange holidays are not modelled.
 - Without the server (for example, the hosted preview) the page runs on simulated data and labels it as such everywhere.
@@ -125,7 +120,7 @@ All of this lives in `public/js/analytics.js`, shared by the browser and the bot
 
 ```
 server.js            HTTP server, caching, refresh loop, bot scheduling
-lib/providers.js     Yahoo, Binance and NSE fetchers
+lib/providers.js     Yahoo and NSE fetchers
 lib/upstox.js        Upstox login, candles, quotes, option chain and tick stream
 lib/bot.js           Alert detection and Telegram sender
 public/index.html    The app
@@ -134,7 +129,7 @@ public/js/analytics.js  Indicators, scans, sentiment, treemap layout
 public/js/charts.js  Canvas candlestick chart, gauge, sparklines
 public/js/data.js    Live API client with simulated fallback
 public/js/demo.js    Simulated market for offline use
-public/universe.json Sectors, indices and coins
+public/universe.json Sectors and indices
 test/                node --test suites (npm test)
 ```
 
