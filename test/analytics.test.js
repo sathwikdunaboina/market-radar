@@ -264,3 +264,30 @@ test('option picks outside the entry hours are marked watch only', () => {
   const split = A.optionPicks([{ ...up, sentiment: sent(55, 'Buy', false) }], { now });
   assert.equal(split.picks.length, 0); assert.match(split.indices[0].why, /do not agree/);
 });
+
+test('stock shortlist ranks F&O movers and skips quiet or non-F&O stocks', () => {
+  const day = (i, c, v = 1000) => [Date.UTC(2026, 10, 1 + i, 3, 45), c, c * 1.005, c * 0.995, c, v];
+  const series = (last, lastBar) => [...Array.from({ length: 30 }, (_, i) => day(i, 100)), lastBar(last)];
+  const stocks = {
+    RUN: series(103, (p) => [Date.UTC(2026, 11, 7, 3, 45), 100, 103.1, 99.9, p, 4000]),   // +3%, closes at the high, 4x volume
+    DROP: series(98, (p) => [Date.UTC(2026, 11, 7, 3, 45), 100, 100.2, 97.9, p, 2000]),   // -2%, near the low
+    FADE: series(101, (p) => [Date.UTC(2026, 11, 7, 3, 45), 100, 103, 99, p, 1000]),      // +1%, well off the high
+    QUIET: series(100.2, (p) => [Date.UTC(2026, 11, 7, 3, 45), 100, 100.5, 99.8, p, 1000]),
+    CASH: series(105, (p) => [Date.UTC(2026, 11, 7, 3, 45), 100, 105, 100, p, 5000]),
+  };
+  const snaps = A.snapshots(stocks, Date.UTC(2026, 11, 7, 12));
+  const r = A.stockShortlist(stocks, snaps, { fno: ['RUN', 'DROP', 'FADE', 'QUIET'], sectorOf: { RUN: 'Metal', DROP: 'IT' }, sectorAvg: { Metal: 1, IT: 0.4 } });
+  assert.deepEqual(r.map((x) => x.sym), ['RUN', 'DROP', 'FADE']);
+  assert.deepEqual(r.map((x) => x.dir), [1, -1, 1]);
+  assert.ok(r[0].score > 90 && r[0].trend);
+  assert.ok(r[1].score < r[0].score);
+  assert.equal(A.stockShortlist(stocks, snaps, { fno: ['RUN', 'DROP', 'FADE'], n: 1 }).length, 1);
+});
+
+test('option picks for stocks: one strike per stock', () => {
+  const mk = (id, spot, step, dir) => ({ id, name: id, candles: fiveMin(80, spot - dir * spot * 0.01, spot), sentiment: sent(dir * 60, dir > 0 ? 'Buy' : 'Sell'), prevScores: [dir * 55], asOf: ISTD('2026-12-07'), chain: mkChain(spot, step) });
+  const r = A.optionPicks([mk('TATASTEEL', 160, 2.5, 1), mk('ADANIENT', 2400, 20, -1)], { now, max: 6, perIndex: 1 });
+  assert.equal(r.picks.length, 2);
+  assert.deepEqual(r.picks.map((q) => q.side).sort(), ['CE', 'PE']);
+  assert.ok(r.candidates > 2);
+});

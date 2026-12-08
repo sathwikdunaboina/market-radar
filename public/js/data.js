@@ -50,6 +50,7 @@ export async function getIndexCandles(id, tf) {
     } catch (e) { console.warn(e); }
   }
   let c = demo.indexCandles(state.universe, id, sessions);
+  if (!c.length) c = demo.stockCandles(state.universe, id, sessions); // an F&O stock, for Stock picks
   if (TF_MIN[tf] > 1) c = resample(c, TF_MIN[tf]);
   return { candles: c, source: 'demo' };
 }

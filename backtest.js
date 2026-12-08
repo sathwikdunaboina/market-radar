@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Backtest the Top picks screen on past 5-minute index candles from Yahoo Finance (it keeps the last 60 days).
-//   node backtest.js                          the last 30 days, with the rules the Top picks screen uses
+// Backtest the Index picks screen on past 5-minute index candles from Yahoo Finance (it keeps the last 60 days).
+//   node backtest.js                          the last 30 days, with the rules the Index picks screen uses
 //   node backtest.js --from 2026-10-20 --to 2026-11-06 --csv trades.csv
 //   node backtest.js --data candles.json      download once into that file, then reuse it
 //   node backtest.js --rules original         the rules before tuning (also: --min-score 40 --confirm 2 ...)
@@ -61,7 +61,7 @@ const rulesText = [
   rules.rollDays ? `next expiry when ${rules.rollDays} day${rules.rollDays > 1 ? 's' : ''} or less left` : 'next expiry on expiry day',
   { fresh: 'each new pick taken', every: 'a pick taken whenever none is open', first: 'first pick of the day only' }[rules.policy],
 ].filter(Boolean).join('; ');
-console.log(`\nTop picks backtest, ${fd(prep.tested[0])} to ${fd(prep.tested[prep.tested.length - 1])}: ${prep.tested.length} sessions of 5-minute bars.`);
+console.log(`\nIndex picks backtest, ${fd(prep.tested[0])} to ${fd(prep.tested[prep.tested.length - 1])}: ${prep.tested.length} sessions of 5-minute bars.`);
 console.log(`Rules: ${rulesText}.`);
 console.log(`At-the-money options priced at India VIX × each index's volatility against Nifty (${prep.indices.map((ix) => `${ix.name} ×${ix.ivRatio.toFixed(2)}`).join(', ')}). Costs and slippage ${(rules.cost * 100).toFixed(2)}% of premium each side.`);
 if (data.missing && data.missing.length) console.log(`Breadth without ${data.missing.length} members that did not load: ${data.missing.join(', ')}`);

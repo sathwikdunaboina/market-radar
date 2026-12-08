@@ -315,7 +315,7 @@ export function bsDelta(S, K, T, v, call) {
 }
 
 // ---------- index option picks ----------
-// The Top picks rules, shared by the screen and the backtest (node backtest.js). Tuned on 19 Oct-6 Nov 2026 and
+// The Index picks rules, shared by the screen and the backtest (node backtest.js). Tuned on 19 Oct-6 Nov 2026 and
 // checked on 9 Nov-7 Dec 2026 against the first version (threshold 20, no confirmation or agreement, entries until
 // 14:45, no profit lock): every change here helped in both periods.
 //   minScore: sentiment needed, either way      confirm: 5-minute bars in a row it must hold
@@ -451,6 +451,34 @@ export function optionPicks(inputs, { now = Date.now(), max = 4, perIndex = 2, r
     if (row.dir && !row.picks && !row.why) row.why = `Its best option scored ${Math.max(...cands.filter(q => q.id === row.id).map(q => q.score))}, below the top ${max}.`;
   }
   return { picks, indices, candidates: cands.length };
+}
+
+// ---------- stock option picks ----------
+// Stock picks use the index rules (PICK_RULES) on each stock's own 5-minute candles and option chain, with its sector's
+// breadth in place of index member breadth. Checking every F&O stock each minute would take hundreds of requests, so a
+// cheap first stage ranks them all on today's daily bar and only the strongest go on to the full check.
+//   shortlist: stocks given the full check    minMove: % change needed to be considered at all
+//   max: picks shown                            perStock: strikes per stock
+// Not backtested on stocks: the thresholds were tuned on index candles only.
+export const STOCK_RULES = { shortlist: 10, minMove: 0.5, max: 6, perStock: 1 };
+// Rank F&O stocks for the first stage. stocks: {sym: daily candles}; snaps: snapshots of them; sectorOf: each stock's
+// home sector; sectorAvg: {sector: average % change}. Score out of 100: the size of today's move (35, full at 3%),
+// where the price sits in the day's range (25: near the high for a rise, the low for a fall), relative volume
+// (20, full at 2x), the price on the right side of its 20-day EMA (10) and its sector moving the same way (10).
+export function stockShortlist(stocks, snaps, { fno = [], sectorOf = {}, sectorAvg = {}, n = STOCK_RULES.shortlist, minMove = STOCK_RULES.minMove } = {}) {
+  const out = [];
+  for (const sym of fno) {
+    const s = snaps[sym], c = stocks[sym];
+    if (!s || !c || c.length < 21) continue;
+    const dir = s.pct >= minMove ? 1 : s.pct <= -minMove ? -1 : 0;
+    if (!dir) continue;
+    const move = Math.min(1, Math.abs(s.pct) / 3), range = dir > 0 ? s.rangePos : 1 - s.rangePos, vol = Math.min(1, s.rvol / 2);
+    const e20 = ema(c.map((x) => x[C]), 20)[c.length - 1], trend = dir * (s.price - e20) > 0 ? 1 : 0;
+    const sa = sectorAvg[sectorOf[sym]], sector = !Number.isFinite(sa) || sa === 0 ? 0.5 : dir * sa > 0 ? 1 : 0;
+    const score = Math.round(100 * (0.35 * move + 0.25 * range + 0.2 * vol + 0.1 * trend + 0.1 * sector));
+    out.push({ sym, dir, score, pct: s.pct, price: s.price, rvol: s.rvol, rangePos: s.rangePos, trend: !!trend, ema20: e20, sector: sectorOf[sym] || '', sectorAvg: sa });
+  }
+  return out.sort((a, b) => b.score - a.score || Math.abs(b.pct) - Math.abs(a.pct)).slice(0, n);
 }
 
 // ---------- treemap ----------

@@ -17,7 +17,7 @@ const crore = (x) => (x >= 1e7 ? '₹' + (x / 1e7).toLocaleString('en-IN', { max
 // Broad lists (Nifty 50, F&O, ...) overlap the industry sectors; a stock's home sector is its first industry one.
 const isBroad = (s) => !!(s && (s.broad || s.fno || ['Nifty 50', 'Sensex', 'Mid Select'].includes(s.name)));
 const fnoList = () => new Set((U.sectors.find((s) => s.fno) || { stocks: [] }).stocks);
-const VIEWS = ['home', 'sectors', 'picks', 'sentiment', 'swing', 'chain'];
+const VIEWS = ['home', 'sectors', 'picks', 'stocks', 'sentiment', 'swing', 'chain'];
 
 function heat(p) {
   const t = Math.max(-1, Math.min(1, p / 3)), k = Math.abs(t) ** 0.75;
@@ -38,9 +38,10 @@ const S = {
   idx: 'NIFTY', idxTf: '5m',
   swingFilter: { bo10: 'all', bo50: 'all', rev: 'all' }, swingAll: {},
   seen: new Set(), primedSwing: false, alerts: [], unread: 0,
-  view: 'home', modalSym: null, lastServerAlert: 0, busy: {}, lastIdxKey: '', pickSince: {}, intra: {}, tapePx: {},
+  view: 'home', modalSym: null, lastServerAlert: 0, busy: {}, lastIdxKey: '', pickSince: {}, stockSince: {}, intra: {}, tapePx: {},
+  pkIdx: 'NIFTY', pinned: [],
 };
-const PREF_KEYS = ['sizeBy', 'heatScope', 'swingScope', 'idx', 'idxTf', 'chainSym', 'chainRange'];
+const PREF_KEYS = ['sizeBy', 'heatScope', 'swingScope', 'idx', 'idxTf', 'chainSym', 'chainRange', 'pkIdx', 'pinned'];
 function loadPrefs() { try { Object.assign(S, JSON.parse(localStorage.getItem('mr-prefs') || '{}')); } catch { /* storage unavailable */ } }
 function savePrefs() { try { localStorage.setItem('mr-prefs', JSON.stringify(Object.fromEntries(PREF_KEYS.map((k) => [k, S[k]])))); } catch { /* ignore */ } }
 const once = (key, fn) => async (...a) => { if (S.busy[key]) return; S.busy[key] = true; try { await fn(...a); } catch (e) { console.error(e); } finally { S.busy[key] = false; } };
@@ -117,8 +118,28 @@ function buildStatic() {
   zoomBind($('#idx-chart').closest('.panel'), S.idxChart);
   // swing
   buildSwing();
-  // top picks
-  $('#pk-list').addEventListener('click', (e) => { const b = e.target.closest('[data-chain]'); if (b) showChain(b.dataset.chain, b.dataset.exp); });
+  // index picks: Nifty 50 unless another index (or all) is chosen
+  $('#pk-pick').innerHTML = PK_IDX.filter(([id]) => id === 'all' || U.indices.some((x) => x.id === id && !x.tickerOnly)).map(([id, n]) => `<button data-id="${esc(id)}">${esc(n)}</button>`).join('');
+  segBind('#pk-pick', 'id', (v) => { S.pkIdx = v; }, S.pkIdx, renderPicks);
+  const toChain = (e) => { const b = e.target.closest('[data-chain]'); if (b) showChain(b.dataset.chain, b.dataset.exp); };
+  $('#pk-list').addEventListener('click', toChain);
+  // stock picks
+  $('#sp-cards').addEventListener('click', toChain);
+  $('#sp-read').addEventListener('click', (e) => { const b = e.target.closest('[data-sym]'); if (b) openModal(b.dataset.sym); });
+  $('#sp-list').innerHTML = [...fnoList()].sort().map((x) => `<option value="${esc(x)}"></option>`).join('');
+  const pin = () => {
+    const inp = $('#sp-pin'), v = inp.value.trim().toUpperCase();
+    if (!fnoList().has(v)) { inp.classList.toggle('bad', !!v); return; }
+    inp.classList.remove('bad'); inp.value = '';
+    if (!S.pinned.includes(v)) { S.pinned = [...S.pinned, v].slice(-8); savePrefs(); renderPins(); rerunStockPicks(); }
+  };
+  $('#sp-pin-add').addEventListener('click', pin);
+  $('#sp-pin').addEventListener('keydown', (e) => { if (e.key === 'Enter') pin(); });
+  $('#sp-pins').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-unpin]'); if (!b) return;
+    S.pinned = S.pinned.filter((x) => x !== b.dataset.unpin); savePrefs(); renderPins(); rerunStockPicks();
+  });
+  renderPins();
   // option chain
   buildChain();
   $('#oi-full').addEventListener('click', () => showChain(S.idx));
@@ -189,6 +210,8 @@ function route() {
   S.view = VIEWS.includes(h) ? h : S.view;
   for (const v of VIEWS) $('#v-' + v).hidden = v !== S.view;
   $$('#tabs a').forEach((a) => { a.classList.toggle('on', a.dataset.v === S.view); a.setAttribute('aria-current', a.dataset.v === S.view ? 'page' : 'false'); });
+  const tabs = $('#tabs'), on = $('#tabs a.on');
+  if (on && tabs.scrollWidth > tabs.clientWidth) { const l = on.offsetLeft - tabs.offsetLeft; if (l < tabs.scrollLeft || l + on.offsetWidth > tabs.scrollLeft + tabs.clientWidth - 28) tabs.scrollLeft = l - 16; }
   if (S.view === 'sectors') renderTreemap();
   if (S.view === 'home') renderHome();
   refreshView();
@@ -196,6 +219,7 @@ function route() {
 function refreshView() {
   if (S.view === 'home') return refreshHome();
   if (S.view === 'picks') return refreshPicks();
+  if (S.view === 'stocks') return refreshStockPicks();
   if (S.view === 'sentiment') return refreshSentiment();
   if (S.view === 'chain') return refreshChain();
 }
@@ -216,6 +240,7 @@ const refreshMarket = once('market', async () => {
   renderStatus(); renderTape(); renderSectors(); renderSwing(); swingAlerts();
   if (S.modalSym) renderModal(false);
   if (S.view === 'picks' && S.picks) renderPicks();
+  if (S.view === 'stocks' && S.spicks) renderStockPicks();
   if (S.view === 'home') renderHome();
 });
 
@@ -334,7 +359,7 @@ const pollQuotes = once('quotes', async () => {
 // ---------------- dashboard ----------------
 const refreshHome = once('home', async () => {
   await marketReady();
-  await Promise.allSettled([refreshPicks(), refreshIntra()]);
+  await Promise.allSettled([refreshPicks(), refreshStockPicks(), refreshIntra()]);
   renderHome();
 });
 const skel = (n, c) => Array.from({ length: n }, () => `<div class="${c} skel"></div>`).join('');
@@ -357,14 +382,15 @@ function renderHome() {
   if (S.view !== 'home') return;
   if (!S.market) { // first load
     $('#home-idx').innerHTML = skel(U.indices.length, 'icard');
-    $('#home-breadth').innerHTML = skel(1, 'skel-b'); $('#home-picks').innerHTML = skel(4, 'skel-row');
+    $('#home-breadth').innerHTML = skel(1, 'skel-b'); $('#home-picks').innerHTML = skel(4, 'skel-row'); $('#home-spicks').innerHTML = skel(4, 'skel-row');
     $('#home-sectors').innerHTML = skel(12, 'stile'); ['#home-gain', '#home-lose', '#home-active'].forEach((id) => { $(id).innerHTML = skel(6, 'skel-row'); });
     return;
   }
   const all = Object.values(S.snaps), up = all.filter((x) => x.pct > 0).length, dn = all.filter((x) => x.pct < 0).length;
   const nf = S.idxSnaps.NIFTY, vix = S.idxSnaps.VIX;
   const secs = S.sums.filter((x, i) => x.n && !isBroad(U.sectors[i])).sort((a, b) => b.avg - a.avg);
-  const res = S.picks, buy = res ? res.picks.filter((q) => q.inWindow).length : 0, watch = res ? res.picks.length - buy : 0;
+  const res = S.picks, sp = S.spicks, nBuy = (r) => (r ? r.picks.filter((q) => q.inWindow).length : 0), nAll = (r) => (r ? r.picks.length : 0);
+  const buy = nBuy(res) + nBuy(sp), watch = nAll(res) + nAll(sp) - buy;
   $('#home-title').textContent = nf ? `Nifty 50 ${nf.pct >= 0 ? 'up' : 'down'} ${Math.abs(nf.pct).toFixed(2)}% at ${F(nf.price)}, with ${up} of ${all.length} stocks advancing` : `${up} of ${all.length} stocks advancing`;
   $('#home-sub').textContent = `${fDay.format(Date.now())}. ${simulated() ? `Simulated session at ${simClock()}; prices are made up so you can try every screen.` : nseClock().text + '.'} Indices, breadth, sectors, movers and the latest signals in one place.`;
   const best = secs[0], bias = res ? res.indices.reduce((a, r) => a + Math.sign(r.score >= R.minScore ? 1 : r.score <= -R.minScore ? -1 : 0), 0) : 0;
@@ -372,9 +398,9 @@ function renderHome() {
     fig('Advance : decline', `${up} : ${dn}`, `${Math.round((up / (all.length || 1)) * 100)}% advancing`, up >= dn ? 'up' : 'down'),
     best ? fig('Sectors up', `${secs.filter((x) => x.avg > 0).length} of ${secs.length}`, `best ${best.name} ${P(best.avg)}`, cls(best.avg)) : '',
     vix ? fig('India VIX', F(vix.price), P(vix.pct), cls(vix.pct)) : '',
-    fig('Top picks', res ? (buy ? `${buy} to buy` : watch ? `${watch} to watch` : 'None now') : '…', res ? (bias > 0 ? 'indices lean bullish' : bias < 0 ? 'indices lean bearish' : 'no clear index trend') : 'reading option chains', bias > 0 ? 'up' : bias < 0 ? 'down' : ''),
+    fig('Option picks', res ? (buy ? `${buy} to buy` : watch ? `${watch} to watch` : 'None now') : '…', res ? (nAll(res) + nAll(sp) ? `${nAll(res)} index · ${nAll(sp)} stock` : bias > 0 ? 'indices lean bullish' : bias < 0 ? 'indices lean bearish' : 'no clear index trend') : 'reading option chains', bias > 0 ? 'up' : bias < 0 ? 'down' : ''),
   ].join('');
-  renderHomeIdx(); renderBreadth(all); renderHomePicks(); renderSectorTiles(secs); renderMovers(all); renderHomeSwing();
+  renderHomeIdx(); renderBreadth(all); renderHomePicks(); renderHomeStockPicks(); renderSectorTiles(secs); renderMovers(all); renderHomeSwing();
 }
 function renderHomeIdx() {
   $('#home-idx').innerHTML = U.indices.map((ix) => {
@@ -420,20 +446,29 @@ function renderHomePicks() {
   if (!res) { el.innerHTML = skel(4, 'skel-row'); return; }
   const src = [...new Set(res.inputs.filter((x) => x.chain).map((x) => x.chain.source))][0];
   const tagEl = $('#home-picks-src'); tagEl.hidden = !src; if (src) srcTag('#home-picks-src', src);
-  if (res.picks.length) {
-    el.innerHTML = res.picks.map((q, i) => `<a class="hp-row" href="#picks">
+  if (res.picks.length) { el.innerHTML = hpRows(res.picks, '#picks') + hpNote(); return; }
+  el.innerHTML = `<p class="hp-none">No index option to buy yet. Each index's sentiment against the ±${R.minScore} a pick needs:</p>` + hpLean(res, res.indices, '#picks');
+}
+const hpNote = () => `<p class="note">Bars run from the stop loss to the target; the white mark is the price now. New entries ${WINDOW}.</p>`;
+const hpRows = (picks, href) => picks.map((q, i) => `<a class="hp-row" href="${href}">
       <span class="rank">${i + 1}</span>
       <span class="hp-n"><b>${esc(q.symbol)} ${esc(F(q.k, q.k % 1 ? 2 : 0))} ${q.side}</b><small class="note">${esc(fExp(q.expiry))} · ${q.moneyness} · score ${q.score}</small></span>
       <span class="hp-p num">${esc(inr(q.ltp))}<small class="${cls(q.ltpChg)}">${esc(chg2(q.ltpChg))}</small></span>
       <span class="tag ${q.inWindow ? (q.dir > 0 ? 'bull' : 'bear') : 'watch'}">${q.inWindow ? `Buy ${q.dir > 0 ? 'call' : 'put'}` : 'Watch'}</span>
-      ${ladder(q, false)}</a>`).join('') + `<p class="note">Bars run from the stop loss to the target; the white mark is the price now. New entries ${esc(WINDOW)}.</p>`;
-    return;
-  }
-  el.innerHTML = `<p class="hp-none">No option to buy yet. Each index's sentiment against the ±${R.minScore} a pick needs:</p>` + res.indices.map((r) => {
-    const x = res.inputs.find((y) => y.id === r.id), rd = readiness(x, r);
-    const why = r.picks ? `${r.picks} ${sideWord(r.dir, r.picks)}` : rd.gate ? rd.gate.short : 'Outranked';
-    return `<a class="hp-idx" href="#picks"><b>${esc(r.name)}</b><span class="num ${cls(r.score >= 20 ? 1 : r.score <= -20 ? -1 : 0)}">${A.signed(r.score)}</span>${sentGauge(r.score, (x.prevScores || [])[0])}<span class="note">${esc(why)}</span></a>`;
-  }).join('');
+      ${ladder(q, false)}</a>`).join('');
+// Rows of sentiment against the ±minScore a pick needs, and what each is waiting on.
+const hpLean = (res, rows, href) => rows.map((r) => {
+  const x = res.inputs.find((y) => y.id === r.id), rd = readiness(x, r);
+  const why = r.picks ? `${r.picks} ${sideWord(r.dir, r.picks)}` : rd.gate ? rd.gate.short : 'Outranked';
+  return `<a class="hp-idx" href="${href}"><b>${esc(r.name)}</b><span class="num ${cls(r.score >= 20 ? 1 : r.score <= -20 ? -1 : 0)}">${A.signed(r.score)}</span>${sentGauge(r.score, (x.prevScores || [])[0])}<span class="note">${esc(why)}</span></a>`;
+}).join('');
+function renderHomeStockPicks() {
+  const el = $('#home-spicks'), res = S.spicks;
+  if (!res) { el.innerHTML = skel(4, 'skel-row'); $('#home-spicks-n').textContent = 'shortlisting F&O movers…'; return; }
+  $('#home-spicks-n').textContent = `${res.inputs.length} of ${res.fno} F&O stocks checked`;
+  if (res.picks.length) { el.innerHTML = hpRows(res.picks, '#stocks') + hpNote(); return; }
+  el.innerHTML = res.indices.length ? `<p class="hp-none">No stock option to buy yet. The day's top F&O movers, with sentiment against the ±${R.minScore} a pick needs:</p>` + hpLean(res, res.indices.slice(0, 6), '#stocks')
+    : `<p class="hp-none">No F&O stock has moved ${SR.minMove}% or more today yet.</p>`;
 }
 function renderSectorTiles(secs) {
   $('#home-sectors').innerHTML = secs.map((x) => {
@@ -659,7 +694,7 @@ function renderOI(opt, os, ix) {
 }
 
 // ---------------- intraday index candles ----------------
-// 5-minute candles of an index, shared by the tape, the dashboard and Top picks: one request per index every few seconds.
+// 5-minute candles of an index, shared by the tape, the dashboard and Index picks: one request per index every few seconds.
 const intraMemo = {};
 function intraday(id) {
   const m = intraMemo[id];
@@ -677,33 +712,54 @@ const refreshIntra = once('intra', async () => {
 // ---------------- top picks ----------------
 // For each index: 5-minute candles and the nearest expiry's chain give the sentiment (as on the Index sentiment
 // screen); the chain of the expiry to trade (the next one on an expiry day) gives the strikes to rank.
+// One input for optionPicks: completed 5-minute candles, the sentiment (with the breadth of `breadthName` and the
+// put-call ratio of the nearest chain), the scores of the bars before, and the chain of the expiry to trade.
+const usable = (o) => !!(o && !o.unavailable && o.strikes && o.strikes.length);
+async function pickInput(id, name, breadthName) {
+  const [cd, near] = await Promise.all([intraday(id), getOptions(id)]);
+  const os = usable(near) ? A.optionsSummary(near) : null;
+  const sec = S.sums.find((s) => s.name === breadthName);
+  // Completed bars only, as in the backtest: while the session runs, the last 5-minute bar is still forming.
+  const c = sessionOn() && cd.candles.length ? cd.candles.slice(0, -1) : cd.candles;
+  const opts = { breadth: sec ? { up: sec.up, down: sec.down } : null, options: os };
+  const sentiment = A.sentiment(c, opts);
+  const prevScores = Array.from({ length: R.confirm - 1 }, (_, j) => A.sentiment(c.slice(0, -(j + 1)), opts).score);
+  const asOf = c.length ? c[c.length - 1][0] + 300000 : Date.now();
+  let chain = usable(near) ? near : null;
+  const exp = chain && A.tradeExpiry(chain.expiries && chain.expiries.length ? chain.expiries : [chain.expiry], Date.now(), R.rollDays);
+  if (exp && exp !== chain.expiry) { const next = await getOptions(id, exp); if (usable(next)) chain = next; }
+  return { id, name, candles: c, source: cd.source, sentiment, prevScores, asOf, os, chain, reason: chain ? '' : (near && near.reason) || 'Option chain unavailable.' };
+}
+// When each index or stock first qualified in its direction: the backtest takes a pick as it appears, not one that
+// has been showing for an hour.
+function trackSince(store, rows) {
+  const now = Date.now(), live = new Set();
+  for (const r of rows) if (r.dir) { const k = `${r.id}:${r.dir > 0 ? 'CE' : 'PE'}`; live.add(k); store[k] ||= now; }
+  for (const k of Object.keys(store)) if (!live.has(k)) delete store[k];
+}
 const refreshPicks = once('picks', async () => {
   await marketReady();
-  const list = U.indices.filter((x) => !x.tickerOnly);
-  const usable = (o) => !!(o && !o.unavailable && o.strikes && o.strikes.length);
-  const inputs = await Promise.all(list.map(async (ix) => {
-    const [cd, near] = await Promise.all([intraday(ix.id), getOptions(ix.id)]);
-    const os = usable(near) ? A.optionsSummary(near) : null;
-    const sec = S.sums.find((s) => s.name === ix.breadth);
-    // Completed bars only, as in the backtest: while the session runs, the last 5-minute bar is still forming.
-    const c = sessionOn() && cd.candles.length ? cd.candles.slice(0, -1) : cd.candles;
-    const opts = { breadth: sec ? { up: sec.up, down: sec.down } : null, options: os };
-    const sentiment = A.sentiment(c, opts);
-    const prevScores = Array.from({ length: R.confirm - 1 }, (_, j) => A.sentiment(c.slice(0, -(j + 1)), opts).score);
-    const asOf = c.length ? c[c.length - 1][0] + 300000 : Date.now();
-    let chain = usable(near) ? near : null;
-    const exp = chain && A.tradeExpiry(chain.expiries && chain.expiries.length ? chain.expiries : [chain.expiry], Date.now(), R.rollDays);
-    if (exp && exp !== chain.expiry) { const next = await getOptions(ix.id, exp); if (usable(next)) chain = next; }
-    return { id: ix.id, name: ix.name, candles: c, source: cd.source, sentiment, prevScores, asOf, os, chain, reason: chain ? '' : (near && near.reason) || 'Option chain unavailable.' };
-  }));
+  const inputs = await Promise.all(U.indices.filter((x) => !x.tickerOnly).map((ix) => pickInput(ix.id, ix.name, ix.breadth)));
   S.picks = { at: Date.now(), inputs, ...A.optionPicks(inputs) };
-  // When each pick first appeared: the backtest takes a pick as it appears, not one that has been showing for an hour.
-  const now = Date.now(), live = new Set();
-  for (const q of S.picks.picks) { const k = `${q.id}:${q.side}`; live.add(k); if (!S.pickSince[k]) S.pickSince[k] = now; q.since = S.pickSince[k]; }
-  for (const k of Object.keys(S.pickSince)) if (!live.has(k)) delete S.pickSince[k];
+  trackSince(S.pickSince, S.picks.indices);
   if (S.view === 'picks') renderPicks();
   if (S.view === 'home') renderHome();
 });
+// Stock picks: rank every F&O stock on today's bar, then give the strongest (and any pinned) the full check.
+const SR = A.STOCK_RULES;
+const refreshStockPicks = once('spicks', async () => {
+  await marketReady();
+  if (!S.market) return;
+  const fno = fnoList(), sectorAvg = Object.fromEntries(S.sums.map((x) => [x.name, x.avg]));
+  const short = A.stockShortlist(S.market.stocks, S.snaps, { fno: [...fno], sectorOf: primary, sectorAvg, n: SR.shortlist });
+  const pins = S.pinned.filter((x) => fno.has(x) && !short.some((y) => y.sym === x));
+  const inputs = await Promise.all([...short.map((x) => x.sym), ...pins].map((sym) => pickInput(sym, sym, primary[sym])));
+  S.spicks = { at: Date.now(), short, pins, fno: fno.size, inputs, ...A.optionPicks(inputs, { max: SR.max, perIndex: SR.perStock }) };
+  trackSince(S.stockSince, S.spicks.indices);
+  if (S.view === 'stocks') renderStockPicks();
+  if (S.view === 'home') renderHome();
+});
+const rerunStockPicks = () => { if (S.busy.spicks) setTimeout(rerunStockPicks, 400); else refreshStockPicks(); };
 const R = A.PICK_RULES;
 const hhmm = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
 const WINDOW = `${hhmm(R.entryFrom)}–${hhmm(R.entryTo)} IST`;
@@ -717,6 +773,7 @@ function daysLeft(iso) {
 // What an index needs before it gets picks, in the order optionPicks checks it. Agreement is judged against the
 // way the score leans, so a near miss shows which vote is holding it back.
 const AGREE = { ribbon: ['Trend ribbon agrees', 'Ribbon disagrees'], breadth: ['Member breadth agrees', 'Breadth disagrees'] };
+const isIndex = (id) => U.indices.some((ix) => ix.id === id);
 function readiness(x, r) {
   const m = R.minScore, sc = r.score, lean = Math.sign(sc), dir = sc >= m ? 1 : sc <= -m ? -1 : 0;
   const votes = x.sentiment && x.sentiment.factors ? Object.fromEntries(x.sentiment.factors.map((f) => [f.key, f.vote])) : {};
@@ -732,7 +789,8 @@ function readiness(x, r) {
       const ok = lean && votes[k] != null && votes[k] * lean > 0;
       // VWAP needs volume; index candles without it use the session's average price instead
       const avg = (x.candles || []).some((b) => b[5] > 0) ? 'VWAP' : 'session average';
-      const txt = k === 'vwap' ? [lean < 0 ? `Below ${avg}` : `Above ${avg}`, `Wrong side of ${avg}`] : AGREE[k] || [k, k + ' disagrees'];
+      const txt = k === 'vwap' ? [lean < 0 ? `Below ${avg}` : `Above ${avg}`, `Wrong side of ${avg}`]
+        : k === 'breadth' && !isIndex(x.id) ? ['Sector breadth agrees', 'Sector disagrees'] : AGREE[k] || [k, k + ' disagrees'];
       return { label: txt[0], state: !lean ? 'na' : ok ? 'ok' : 'no', detail: vote(votes[k]), short: txt[1] };
     }),
   ];
@@ -764,49 +822,104 @@ function scoreBar(q) {
 }
 const sideWord = (dir, n) => (dir > 0 ? (n > 1 ? 'calls' : 'call') : (n > 1 ? 'puts' : 'put'));
 
-function renderPicks() {
-  const res = S.picks; if (!res) return;
-  const { picks, indices, inputs } = res;
-  const bull = indices.filter((r) => r.score >= R.minScore).length, bear = indices.filter((r) => r.score <= -R.minScore).length;
-  const buy = picks.filter((q) => q.inWindow).length, n = picks.length;
-  $('#pk-title').textContent = buy ? `Top ${buy === 1 ? 'index option' : buy + ' index options'} to buy now`
-    : n ? `${n === 1 ? 'One index option' : n + ' index options'} to watch` : 'No index option to buy right now';
-  const vix = S.idxSnaps.VIX, srcs = [...new Set(inputs.filter((x) => x.chain).map((x) => srcName(x.chain.source)))];
-  $('#pk-figs').innerHTML = [
-    fig('Index bias', bull && bear ? (bull > bear ? 'Mostly bullish' : bear > bull ? 'Mostly bearish' : 'Mixed') : bull ? 'Bullish' : bear ? 'Bearish' : 'Neutral', `${bull} up, ${bear} down, ${indices.length - bull - bear} neutral`, cls(bull - bear)),
-    vix ? fig('India VIX', F(vix.price), P(vix.pct), cls(vix.pct)) : '',
-    fig('Strikes scored', String(res.candidates), `${picks.length} picked`),
-    fig('Option data', srcs.join(', ') || '–', `checked ${fTS.format(res.at)} IST`),
-  ].join('');
-  const none = inputs.every((x) => !x.chain) ? `No index option chain loaded. ${inputs[0] ? inputs[0].reason : ''}`
-    : indices.every((r) => / is inside ±/.test(r.why)) ? `No index has a clear direction, so there is nothing to buy. Picks appear when an index's sentiment holds beyond +${R.minScore} or −${R.minScore} with trend, VWAP and breadth agreeing.`
-      : 'No index passes every check yet. The index read below shows which check each one is waiting on.';
-  const off = n && !buy ? `<p class="pk-off">New entries only between ${hhmm(R.entryFrom)} and ${hhmm(R.entryTo)} IST. Outside those hours these picks are to watch, not to buy: in the backtest, early and late entries won less often.</p>` : '';
-  $('#pk-list').innerHTML = picks.length ? off + picks.map((q, i) => {
-    const call = q.dir > 0, name = chainName(q.id), prev = q.ltpChg != null ? q.ltp - q.ltpChg : NaN, lk = q.lock;
+// Pick cards, shared by Index picks and Stock picks. since: when each index or stock first qualified that way.
+function pickCards(picks, since) {
+  return picks.map((q, i) => {
+    const call = q.dir > 0, name = chainName(q.id), prev = q.ltpChg != null ? q.ltp - q.ltpChg : NaN, lk = q.lock, t0 = !simulated() && since[`${q.id}:${q.side}`];
+    const lv = (x) => F(x, q.spot >= 1000 ? 0 : 2); // index levels in points, stock prices to the paisa
     return `<article class="pk ${call ? 'bull' : 'bear'}">
-      <div class="pk-h"><span class="rank" aria-label="Rank ${i + 1}">${i + 1}</span><div><div class="pk-s">${esc(q.symbol)} ${esc(F(q.k, q.k % 1 ? 2 : 0))} ${q.side}</div><div class="note">${esc(fExp(q.expiry))}, ${esc(daysLeft(q.expiry))} · ${q.moneyness}${q.since ? ` · since ${esc(fT.format(q.since))}` : ''}</div></div><span class="tag ${q.inWindow ? (call ? 'bull' : 'bear') : 'watch'}">${q.inWindow ? `Buy ${call ? 'call' : 'put'}` : 'Watch'}</span></div>
+      <div class="pk-h"><span class="rank" aria-label="Rank ${i + 1}">${i + 1}</span><div><div class="pk-s">${esc(q.symbol)} ${esc(F(q.k, q.k % 1 ? 2 : 0))} ${q.side}</div><div class="note">${esc(fExp(q.expiry))}, ${esc(daysLeft(q.expiry))} · ${q.moneyness}${t0 ? ` · since ${esc(fT.format(t0))}` : ''}</div></div><span class="tag ${q.inWindow ? (call ? 'bull' : 'bear') : 'watch'}">${q.inWindow ? `Buy ${call ? 'call' : 'put'}` : 'Watch'}</span></div>
       <div class="pk-px"><span class="fig-v">${esc(inr(q.ltp))}</span><span class="num ${cls(q.ltpChg)}">${esc(chg2(q.ltpChg))}${prev > 0 ? ` (${esc(P((q.ltpChg / prev) * 100))})` : ''}</span><span class="rr" data-tip="Reward to risk: the gain at the target against the loss at the stop">R:R <b>${esc(rr(q))}</b></span></div>
       ${ladder(q)}
-      <p class="note">Also exit if ${esc(name)} ${call ? 'falls below' : 'rises above'} ${esc(F(q.idxStop, 0))}. Its target is ${esc(F(q.idxTarget, 0))}; now ${esc(F(q.spot, 0))}.${lk ? ` Once it reaches ${esc(F(lk.idx, 0))} (option about ${esc(inr(lk.at))}), move the stop up to ${esc(inr(lk.sl))} (${esc(name)} ${esc(F(lk.idxStop, 0))}).` : ''} Close by ${esc(hhmm(R.exitAt))} if neither is hit.${q.lot ? ` One lot of ${esc(q.lot)} costs about ₹${esc(Math.round(q.ltp * q.lot).toLocaleString('en-IN'))}.` : ''}</p>
+      <p class="note">Also exit if ${esc(name)} ${call ? 'falls below' : 'rises above'} ${esc(lv(q.idxStop))}. Its target is ${esc(lv(q.idxTarget))}; now ${esc(lv(q.spot))}.${lk ? ` Once it reaches ${esc(lv(lk.idx))} (option about ${esc(inr(lk.at))}), move the stop up to ${esc(inr(lk.sl))} (${esc(name)} ${esc(lv(lk.idxStop))}).` : ''} Close by ${esc(hhmm(R.exitAt))} if neither is hit.${q.lot ? ` One lot of ${esc(q.lot.toLocaleString('en-IN'))} costs about ₹${esc(Math.round(q.ltp * q.lot).toLocaleString('en-IN'))}.` : ''}</p>
       <div class="pk-sc"><div class="pk-sch"><span>Score <b>${q.score}</b> / 100</span><span class="note">delta ${q.delta.toFixed(2)}${q.iv ? ` · IV ${q.iv.toFixed(1)}%` : ''}</span></div>${scoreBar(q)}</div>
       <ul class="pk-why">${q.why.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>
       <button class="btn" data-chain="${esc(q.id)}" data-exp="${esc(q.expiry)}">Open option chain</button>
     </article>`;
-  }).join('') : `<div class="pk-empty"><div class="radar" aria-hidden="true"><i></i></div><div><h3>Watching ${indices.length} indices</h3><p>${esc(none)}</p><p class="note">Next check in <span data-next-in class="num">${Math.max(0, Math.ceil(((S.nextAt || Date.now()) - Date.now()) / 1000))}s</span> · new entries ${esc(WINDOW)}</p></div></div>`;
-  $('#pk-idx').innerHTML = indices.map((r) => {
-    const x = inputs.find((y) => y.id === r.id), sn = S.idxSnaps[r.id], rd = readiness(x, r);
+  }).join('');
+}
+const offHours = (picks) => (picks.length && !picks.some((q) => q.inWindow) ? `<p class="pk-off">New entries only between ${hhmm(R.entryFrom)} and ${hhmm(R.entryTo)} IST. Outside those hours these picks are to watch, not to buy: in the backtest, early and late entries won less often.</p>` : '');
+const emptyPicks = (title, text) => `<div class="pk-empty"><div class="radar" aria-hidden="true"><i></i></div><div><h3>${esc(title)}</h3><p>${esc(text)}</p><p class="note">Next check in <span data-next-in class="num">${Math.max(0, Math.ceil(((S.nextAt || Date.now()) - Date.now()) / 1000))}s</span> · new entries ${esc(WINDOW)}</p></div></div>`;
+// One card per index or stock: price, sentiment against the ±minScore it needs, and every check it must pass.
+// extra(r): more lines under the header (stocks: their sector and why they were shortlisted).
+function readyCards(rows, inputs, picks, extra = () => '') {
+  return rows.map((r) => {
+    const x = inputs.find((y) => y.id === r.id), sn = S.idxSnaps[r.id] || S.snaps[r.id], rd = readiness(x, r);
     const go = r.picks > 0, side = r.dir > 0 ? 'bull' : 'bear';
     const watch = go && !picks.some((q) => q.id === r.id && q.inWindow);
-    const out = go ? `${r.picks} ${sideWord(r.dir, r.picks)} in the list${watch ? `, to watch (outside ${WINDOW})` : ''}` : r.why;
+    const out = go ? `${r.picks} ${sideWord(r.dir, r.picks)} in the list${watch ? `, to watch (outside ${WINDOW})` : ''}` : isIndex(r.id) ? r.why : r.why.replace('member breadth', 'sector breadth');
     return `<article class="rd${go ? ' go ' + side : ''}">
-      <div class="rd-h"><b>${esc(r.name)}</b><span class="num">${sn ? esc(F(sn.price)) : '–'}</span><span class="num ${sn ? cls(sn.pct) : ''}">${sn ? esc(P(sn.pct)) : ''}</span></div>
+      <div class="rd-h">${isIndex(r.id) ? `<b>${esc(r.name)}</b>` : `<button class="rd-sym" data-sym="${esc(r.id)}" title="Daily chart">${esc(r.name)}</button>`}<span class="num">${sn ? esc(F(sn.price)) : '–'}</span><span class="num ${sn ? cls(sn.pct) : ''}">${sn ? esc(P(sn.pct)) : ''}</span></div>${extra(r)}
       <div class="rd-s"><span class="${cls(r.score >= 20 ? 1 : r.score <= -20 ? -1 : 0)}">${esc(r.label)} <b class="num">${A.signed(r.score)}</b></span>${sentGauge(r.score, (x.prevScores || [])[0])}</div>
       <ul class="ck">${rd.checks.map((c) => `<li class="${c.state}"><span>${esc(c.label)}</span>${c.detail ? `<span class="d num">${esc(c.detail)}</span>` : ''}</li>`).join('')}</ul>
       <p class="rd-out ${go ? (r.dir > 0 ? 'up' : 'down') : ''}">${esc(out)}</p>
-      <div class="note">PCR ${x.os && Number.isFinite(x.os.pcr) ? x.os.pcr.toFixed(2) : '–'} · expiry ${x.chain ? esc(fExp(x.chain.expiry)) : '–'}</div>
+      <div class="note">PCR ${x.os && Number.isFinite(x.os.pcr) ? x.os.pcr.toFixed(2) : '–'} · expiry ${x.chain ? esc(fExp(x.chain.expiry)) : '–'}${x.chain && x.chain.lot ? ` · lot ${esc(x.chain.lot.toLocaleString('en-IN'))}` : ''}</div>
     </article>`;
   }).join('');
+}
+const pickFig = (res, picks) => {
+  const srcs = [...new Set(res.inputs.filter((x) => x.chain).map((x) => srcName(x.chain.source)))];
+  return [fig('Strikes scored', String(res.candidates), `${picks.length} picked`), fig('Option data', srcs.join(', ') || '–', `checked ${fTS.format(res.at)} IST`)].join('');
+};
+
+// ---- Index picks: one index (Nifty 50 unless you choose another) or all four ----
+const PK_IDX = [['NIFTY', 'Nifty 50'], ['BANKNIFTY', 'Bank Nifty'], ['FINNIFTY', 'Fin Nifty'], ['SENSEX', 'Sensex'], ['all', 'All indices']];
+function indexView() {
+  const res = S.picks, sel = S.pkIdx;
+  if (sel === 'all' || !res.inputs.some((x) => x.id === sel)) return { ...res, sel: 'all' };
+  const inputs = res.inputs.filter((x) => x.id === sel); // one index: its best strikes, up to four
+  return { ...res, inputs, ...A.optionPicks(inputs, { perIndex: 4 }), sel };
+}
+function renderPicks() {
+  if (!S.picks) return;
+  const res = indexView(), { picks, indices, inputs } = res;
+  const one = res.sel !== 'all' ? (PK_IDX.find((x) => x[0] === res.sel) || [])[1] : '';
+  const noun = one ? `${one} option` : 'index option';
+  const bull = indices.filter((r) => r.score >= R.minScore).length, bear = indices.filter((r) => r.score <= -R.minScore).length;
+  const buy = picks.filter((q) => q.inWindow).length, n = picks.length;
+  $('#pk-title').textContent = buy ? `Top ${buy === 1 ? noun : `${buy} ${noun}s`} to buy now` : n ? `${n === 1 ? `One ${noun}` : `${n} ${noun}s`} to watch` : `No ${noun} to buy right now`;
+  const vix = S.idxSnaps.VIX, r0 = indices[0];
+  $('#pk-figs').innerHTML = [
+    one && r0 ? fig(`${one} sentiment`, `${r0.label} ${A.signed(r0.score)}`, `picks need beyond ±${R.minScore}`, cls(r0.score >= R.minScore ? 1 : r0.score <= -R.minScore ? -1 : 0))
+      : fig('Index bias', bull && bear ? (bull > bear ? 'Mostly bullish' : bear > bull ? 'Mostly bearish' : 'Mixed') : bull ? 'Bullish' : bear ? 'Bearish' : 'Neutral', `${bull} up, ${bear} down, ${indices.length - bull - bear} neutral`, cls(bull - bear)),
+    vix ? fig('India VIX', F(vix.price), P(vix.pct), cls(vix.pct)) : '',
+    pickFig(res, picks),
+  ].join('');
+  const none = inputs.every((x) => !x.chain) ? `No option chain loaded. ${inputs[0] ? inputs[0].reason : ''}`
+    : indices.every((r) => / is inside ±/.test(r.why)) ? `${one ? `${one} has` : 'No index has'} ${one ? 'no' : 'a'} clear direction, so there is nothing to buy. Picks appear when sentiment holds beyond +${R.minScore} or −${R.minScore} with trend, VWAP and breadth agreeing.`
+      : `${one || 'No index'} ${one ? 'does not pass' : 'passes'} every check yet. The read below shows which check ${one ? 'it is' : 'each one is'} waiting on.`;
+  $('#pk-list').innerHTML = picks.length ? offHours(picks) + pickCards(picks, S.pickSince) : emptyPicks(one ? `Watching ${one}` : `Watching ${indices.length} indices`, none);
+  $('#pk-idx').innerHTML = readyCards(indices, inputs, picks);
+  $('#pk-idx-h').textContent = one ? `${one} read` : 'Index read';
+}
+
+// ---- Stock picks ----
+function renderPins() {
+  $('#sp-pins').innerHTML = S.pinned.length ? S.pinned.map((x) => `<span class="chip">${esc(x)}<button data-unpin="${esc(x)}" aria-label="Unpin ${esc(x)}">×</button></span>`).join('') : '<span class="note">None pinned. Pinned stocks are checked every minute even when they are not among today’s top movers.</span>';
+}
+function renderStockPicks() {
+  const res = S.spicks; if (!res) return;
+  const { picks, indices, inputs, short, pins } = res;
+  const buy = picks.filter((q) => q.inWindow).length, n = picks.length;
+  $('#sp-title').textContent = buy ? `Top ${buy === 1 ? 'stock option' : buy + ' stock options'} to buy now` : n ? `${n === 1 ? 'One stock option' : n + ' stock options'} to watch` : 'No stock option to buy right now';
+  const up = short.filter((x) => x.dir > 0).length, dn = short.length - up;
+  $('#sp-figs').innerHTML = [
+    fig('Stocks checked', String(inputs.length), `top ${short.length} movers of ${res.fno} F&O${pins.length ? `, ${pins.length} pinned` : ''}`),
+    fig('Movers', `${up} up · ${dn} down`, `moving ${SR.minMove}% or more`, cls(up - dn)),
+    pickFig(res, picks),
+  ].join('');
+  const none = !inputs.length ? `No F&O stock has moved ${SR.minMove}% or more today yet.`
+    : inputs.every((x) => !x.chain) ? `No stock option chain loaded. ${inputs[0].reason}`
+      : 'None of the shortlisted stocks passes every check yet. The cards below show which check each one is waiting on.';
+  $('#sp-cards').innerHTML = picks.length ? offHours(picks) + pickCards(picks, S.stockSince) : emptyPicks(`Watching ${inputs.length} F&O stocks`, none);
+  const sh = Object.fromEntries(short.map((x) => [x.sym, x]));
+  // Shortlisted first in rank order, then pinned; within that, stocks with picks first.
+  const order = indices.map((r, i) => ({ r, i })).sort((a, b) => (b.r.picks > 0) - (a.r.picks > 0) || a.i - b.i).map((o) => o.r);
+  $('#sp-read').innerHTML = order.length ? readyCards(order, inputs, picks, (r) => {
+    const x = sh[r.id];
+    return `<div class="rd-m note">${esc(primary[r.id] || '')}${x ? ` · move score <b class="num">${x.score}</b>: ${esc([x.rangePos >= 0.7 ? 'near the day high' : x.rangePos <= 0.3 ? 'near the day low' : 'mid-range', `${x.rvol.toFixed(1)}x volume`, x.trend ? `${x.dir > 0 ? 'above' : 'below'} 20-day EMA` : `${x.dir > 0 ? 'below' : 'above'} 20-day EMA`].join(', '))}` : ' · <span class="chip mini">Pinned</span>'}</div>`;
+  }) : '<p class="empty">Nothing to check yet.</p>';
+  renderPins();
 }
 
 // ---------------- swing ----------------

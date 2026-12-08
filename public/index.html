@@ -16,7 +16,8 @@
   <nav class="tabs" id="tabs" aria-label="Views">
     <a href="#home" data-v="home"><svg class="ti" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7.5" height="7.5" rx="2"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="2"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="2"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="2"/></svg>Dashboard</a>
     <a href="#sectors" data-v="sectors"><svg class="ti" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2.5"/><path d="M3 13h9M12 3v18M12 9h9"/></svg>Sectors</a>
-    <a href="#picks" data-v="picks"><svg class="ti" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/></svg>Top picks</a>
+    <a href="#picks" data-v="picks"><svg class="ti" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/></svg>Index picks</a>
+    <a href="#stocks" data-v="stocks"><svg class="ti" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3v4M7 17v4M17 6v3M17 15v4"/><rect x="4.5" y="7" width="5" height="10" rx="1.2"/><rect x="14.5" y="9" width="5" height="6" rx="1.2"/></svg>Stock picks</a>
     <a href="#sentiment" data-v="sentiment"><svg class="ti" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 17a8 8 0 0 1 16 0"/><path d="M12 17l4.5-5.5"/></svg>Index sentiment</a>
     <a href="#swing" data-v="swing"><svg class="ti" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17l6-6 4 4 8-8"/><path d="M15 7h6v6"/></svg>Swing scanner</a>
     <a href="#chain" data-v="chain"><svg class="ti" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 9.5h18M3 15h18M12 4v16"/></svg>Option chain</a>
@@ -46,9 +47,13 @@
         <div id="home-breadth" class="hb"></div>
       </div>
       <div class="panel">
-        <div class="ph"><h2>Top picks</h2><span class="src" id="home-picks-src" hidden></span><a class="more" href="#picks">All picks and rules</a></div>
+        <div class="ph"><h2>Index picks</h2><span class="src" id="home-picks-src" hidden></span><a class="more" href="#picks">All index picks</a></div>
         <div id="home-picks" class="hp"></div>
       </div>
+    </div>
+    <div class="panel">
+      <div class="ph"><h2>Stock picks</h2><span class="note" id="home-spicks-n"></span><a class="more" href="#stocks">All stock picks</a></div>
+      <div id="home-spicks" class="hp two"></div>
     </div>
     <div class="panel">
       <div class="ph"><h2>Sectors today</h2><span class="note">Average change of members. Tap a sector for its table.</span><div class="scale" aria-hidden="true"><span>−1.5%</span><i></i><span>+1.5%</span></div></div>
@@ -107,18 +112,19 @@
   <section class="view" id="v-picks" hidden>
     <div class="head">
       <div>
-        <h1 id="pk-title">Top index options</h1>
-        <p class="sub">Up to four index options to buy right now, ranked from each index's 5-minute trend and its option chain. New entries from 09:45 to 13:30 IST; take a pick when it appears. Recalculated every minute.</p>
+        <h1 id="pk-title">Top Nifty 50 options</h1>
+        <p class="sub">The best index options to buy right now, ranked from the index's 5-minute trend and its option chain. Nifty 50 by default; pick another index or all four. New entries from 09:45 to 13:30 IST. Recalculated every minute.</p>
       </div>
       <div class="figs" id="pk-figs"></div>
     </div>
+    <div class="controls"><div class="seg" id="pk-pick" role="group" aria-label="Index"></div></div>
     <div class="picks" id="pk-list"><div class="pk skel-card"></div><div class="pk skel-card"></div><div class="pk skel-card"></div><div class="pk skel-card"></div></div>
     <div class="panel">
-      <div class="ph"><h2>Index read</h2><span class="note">Every check must pass before an index gets picks, at most two each.</span></div>
+      <div class="ph"><h2 id="pk-idx-h">Index read</h2><span class="note">Every check must pass before an index gets picks: up to four strikes for one index, two each across all four.</span></div>
       <div class="ready" id="pk-idx"></div>
     </div>
     <details class="panel pk-how">
-      <summary>How picks are chosen</summary>
+      <summary>How index picks are chosen</summary>
       <p>Direction comes from the index sentiment score (the same signals as the Index sentiment screen, on completed 5-minute candles). An index gets calls when the score is +40 or more, or puts at −40 or less, but only when:</p>
       <ul>
         <li>the score has held beyond ±40 for two bars in a row (10 minutes), and</li>
@@ -138,6 +144,35 @@
       <p>These rules were tuned with the bundled backtest (<code>node backtest.js</code>) on 5-minute data from 19 October to 6 November 2026 and checked on 9 November to 7 December 2026, where they won 57% of trades after costs against 43% for the first version. The backtest prices options with a model rather than real past premiums, and a few weeks is a small sample: treat the win rate as a rough guide and paper-trade before risking money.</p>
     </details>
     <p class="note fine">A mechanical screen for research, not investment advice. Option buyers can lose the whole premium quickly. Check the live price, the spread and your own risk before any trade.</p>
+  </section>
+
+  <section class="view" id="v-stocks" hidden>
+    <div class="head">
+      <div>
+        <h1 id="sp-title">Top stock options</h1>
+        <p class="sub">Options on F&amp;O stocks such as Tata Steel, Tata Motors, Adani Enterprises and Reliance. The day's strongest F&amp;O movers are shortlisted every minute, then each one goes through the same checks and strike scoring as the index picks. One strike per stock. New entries from 09:45 to 13:30 IST.</p>
+      </div>
+      <div class="figs" id="sp-figs"></div>
+    </div>
+    <div class="picks" id="sp-cards"><div class="pk skel-card"></div><div class="pk skel-card"></div><div class="pk skel-card"></div></div>
+    <div class="panel">
+      <div class="ph"><h2>Shortlist</h2><span class="note">Top F&amp;O movers today, plus any you pin. Tap a name for its daily chart.</span></div>
+      <div class="pin-bar">
+        <label class="find"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg><input id="sp-pin" list="sp-list" placeholder="Pin an F&amp;O stock, e.g. TATAMOTORS" autocomplete="off" spellcheck="false" aria-label="Pin an F&amp;O stock"></label>
+        <datalist id="sp-list"></datalist>
+        <button class="btn" id="sp-pin-add">Pin</button>
+        <div class="pins" id="sp-pins"></div>
+      </div>
+      <div class="ready" id="sp-read"></div>
+    </div>
+    <details class="panel pk-how">
+      <summary>How stock picks are chosen</summary>
+      <p>Checking every option chain of more than 200 F&amp;O stocks each minute would be slow and would hit the data provider's limits, so stock picks work in two steps.</p>
+      <p><b>1. Shortlist.</b> Every F&amp;O stock that has moved at least 0.5% today gets a move score out of 100: the size of the move (35, full marks at 3%), where it trades in the day's range (25, near the high for gainers, near the low for losers), volume against usual (20, full marks at twice usual), its side of the 20-day EMA (10) and whether its sector moves the same way (10). The top ten, plus any stocks you pin, go to step two.</p>
+      <p><b>2. The index rules, on the stock.</b> Each shortlisted stock's 5-minute candles get the same sentiment score as an index, with its sector's breadth standing in for member breadth. Calls need the score held at +40 or more for two bars, puts −40 or less, with trend ribbon, VWAP and sector all agreeing. The chosen side's strikes are scored as on the Index picks screen, the best strike per stock is kept, and the top six are shown. Stops, targets, the profit lock and the 15:15 exit work the same way, measured on the stock's price.</p>
+      <p><b>Not backtested on stocks.</b> These rules were tuned and tested on index options. Stock options are less liquid, have wider spreads and react to company news, so expect worse fills and treat the picks as ideas to check, not signals to follow blindly.</p>
+    </details>
+    <p class="note fine">A mechanical screen for research, not investment advice. Stock options can be illiquid and the buyer can lose the whole premium quickly. Check the live price, the spread and your own risk before any trade.</p>
   </section>
 
   <section class="view" id="v-sentiment" hidden>
@@ -229,7 +264,8 @@
       <dt>10 and 50-day breakout</dt><dd>A daily close above the highest high (or below the lowest low) of the previous 10 or 50 sessions, the first such close in a run.</dd>
       <dt>Reversal</dt><dd>RSI(14) below 32 in the prior three sessions, then a green candle closing above the previous high (bullish); the mirror image above 68 (bearish).</dd>
       <dt>Sentiment dial</dt><dd>Average vote of price vs VWAP, EMA 9 vs 21, RSI 14, MACD histogram, trend ribbon, move since open, member breadth and put-call ratio. Above +60 strong buy, +20 buy, −20 to +20 neutral.</dd>
-      <dt>Top picks</dt><dd>Index options scored out of 100 for trend strength, OI shift, the option's own build-up, liquidity, delta, room to the next OI wall and IV. The full rules are on the Top picks screen.</dd>
+      <dt>Index picks</dt><dd>Index options scored out of 100 for trend strength, OI shift, the option's own build-up, liquidity, delta, room to the next OI wall and IV. Nifty 50 by default. The full rules are on the Index picks screen.</dd>
+      <dt>Stock picks</dt><dd>The same rules applied to options on F&amp;O stocks, after a shortlist of the day's strongest F&amp;O movers. One strike per stock. Not backtested on stocks.</dd>
       <dt>Trend ribbon</dt><dd>EMA of close with a trailing stop at an ATR(10) multiple. It only moves in the trend's direction; a close through it reverses the trend.</dd>
     </dl>
   </details>

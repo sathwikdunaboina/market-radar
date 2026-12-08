@@ -78,7 +78,7 @@ function build(universe) {
     const target = beta * mkt[days.length - 1] + sec[days.length - 1] + vol * 0.8 * gauss(r);
     const open = close * (1 + 0.004 * gauss(r));
     const rv = Math.exp(0.4 * gauss(r)) * (1 + (0.6 * Math.abs(target)) / vol);
-    stocks[sym] = { c, open, path: minutePath(hash(sym + today + 'i'), target, vol), avgVol, rv };
+    stocks[sym] = { c, open, path: minutePath(hash(sym + today + 'i'), target, vol), avgVol, rv, vol };
   }
 
   const indices = {};
@@ -145,6 +145,25 @@ export function indexCandles(universe, id, sessions = 1) {
   return out;
 }
 
+// 1-minute candles for a stock: the previous session walks from its daily open to close, today follows the path
+// behind its daily bar up to the simulated minute.
+export function stockCandles(universe, sym, sessions = 1) {
+  const b = build(universe), s = b.stocks[sym];
+  if (!s) return [];
+  const m = simMinute(), out = [], prev = s.c[s.c.length - 1], tday = b.days[b.days.length - 1];
+  const days = [{ t: prev[0], open: prev[1], path: minutePath(hash(sym + prev[0] + 'p'), Math.log(prev[4] / prev[1]), s.vol), upto: SESSION_MIN, v: prev[5] },
+    { t: tday, open: s.open, path: s.path, upto: m, v: s.avgVol * s.rv }].slice(-sessions);
+  for (const d of days) {
+    const r = rng(hash(sym + d.t + 'v'));
+    for (let i = 1; i <= d.upto; i++) {
+      const o = d.open * Math.exp(d.path[i - 1]), c = d.open * Math.exp(d.path[i]), wig = Math.abs(d.path[i] - d.path[i - 1]) * 0.6 + 0.0002 * r();
+      const u = Math.min(i, SESSION_MIN - i) / SESSION_MIN;
+      out.push([d.t + (i - 1) * 60000, o, Math.max(o, c) * (1 + wig * r()), Math.min(o, c) * (1 - wig * r()), c, Math.round((d.v / SESSION_MIN) * (1.6 - 2 * u) * (0.5 + r()))]);
+    }
+  }
+  return out;
+}
+
 // ---------- option chains (Black-Scholes prices on an IV smile) ----------
 const bs = bsPrice;
 const tick = (x) => Math.max(0.05, Math.round(x * 20) / 20);
@@ -194,5 +213,7 @@ export function optionChain(universe, id, expiry) {
     };
     strikes.push(chainRow(k, side(true, ceW), side(false, peW)));
   }
-  return { symbol: ix ? ix.nse : id, underlying: px, expiry: exp, expiries: list, lot: null, strikes, source: 'demo' };
+  // NSE sets stock lots so one contract is worth at least ₹15 lakh; index lots come from Upstox only
+  const lot = ix ? null : (15e5 / px >= 100 ? Math.round(15e5 / px / 25) * 25 : Math.max(1, Math.round(15e5 / px)));
+  return { symbol: ix ? ix.nse : id, underlying: px, expiry: exp, expiries: list, lot, strikes, source: 'demo' };
 }
