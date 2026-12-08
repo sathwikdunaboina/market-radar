@@ -2,6 +2,8 @@
 import { fmt, pctStr } from './analytics.js';
 
 const cssVar = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+// Colours may be given as var(--name), so a chart follows the light or dark theme when it redraws.
+const paint = (c) => (typeof c === 'string' && c.startsWith('var(') ? cssVar(c.slice(4, -1)) || c : c);
 const fTime = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: false });
 const fDay = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short' });
 const dayKey = (t) => fDay.format(t);
@@ -117,10 +119,11 @@ export class CandleChart {
     ctx.lineCap = 'round';
     for (const l of this.lines) {
       ctx.lineWidth = l.width || 1.5;
+      const lc = paint(l.color);
       for (let i = start + 1; i < endI; i++) {
         const a = l.values[i - 1], b = l.values[i];
         if (!Number.isFinite(a) || !Number.isFinite(b)) continue;
-        ctx.strokeStyle = l.colorAt ? l.colorAt(i) : l.color;
+        ctx.strokeStyle = l.colorAt ? paint(l.colorAt(i)) : lc;
         ctx.beginPath(); ctx.moveTo(x(i - 1), y(a)); ctx.lineTo(x(i), y(b)); ctx.stroke();
       }
     }
@@ -155,12 +158,13 @@ export class CandleChart {
     for (const lv of this.levels) {
       if (lv.price < lo || lv.price > hi) continue;
       const yy = Math.round(y(lv.price)) + 0.5;
-      ctx.setLineDash([4, 4]); ctx.strokeStyle = lv.color; ctx.lineWidth = 1;
+      const lvc = paint(lv.color);
+      ctx.setLineDash([4, 4]); ctx.strokeStyle = lvc; ctx.lineWidth = 1;
       ctx.beginPath(); ctx.moveTo(padL, yy); ctx.lineTo(padL + plotW, yy); ctx.stroke(); ctx.setLineDash([]);
       if (lv.label) {
         const tw = ctx.measureText(lv.label).width;
         ctx.fillStyle = col.panel; ctx.globalAlpha = 0.85; ctx.fillRect(padL + 2, yy - 17, tw + 8, 15); ctx.globalAlpha = 1;
-        ctx.fillStyle = lv.color; ctx.textAlign = 'left'; ctx.textBaseline = 'bottom'; ctx.fillText(lv.label, padL + 6, yy - 4);
+        ctx.fillStyle = col.ink; ctx.textAlign = 'left'; ctx.textBaseline = 'bottom'; ctx.fillText(lv.label, padL + 6, yy - 4);
       }
     }
     // markers
@@ -195,13 +199,14 @@ export class CandleChart {
     const k = c[hi_i], prevC = hi_i > 0 ? c[hi_i - 1][4] : k[1];
     const when = this.opts.daily ? dayKey(k[0]) : `${dayKey(k[0])} ${fTime.format(k[0])}`;
     const parts = [[when, col.muted], [`O ${this.opts.priceFmt(k[1])}`, col.ink], [`H ${this.opts.priceFmt(k[2])}`, col.ink], [`L ${this.opts.priceFmt(k[3])}`, col.ink], [`C ${this.opts.priceFmt(k[4])}`, col.ink], [pctStr((k[4] / prevC - 1) * 100), k[4] >= prevC ? col.up : col.down]];
-    if (W >= 560) for (const l of this.lines) if (l.label) parts.push([l.label, l.legendColor || l.color || col.muted]);
+    if (W >= 560) for (const l of this.lines) if (l.label) parts.push([l.label, col.muted, paint(l.legendColor || l.color)]);
     ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
     let lx = padL + 2, ly = 12;
-    for (const [t, cc] of parts) {
-      const w = ctx.measureText(t).width;
+    for (const [t, cc, sw] of parts) {
+      const w = ctx.measureText(t).width + (sw ? 18 : 0);
       if (lx + w > W - 4) { lx = padL + 2; ly += 15; if (ly > 27) break; }
-      ctx.fillStyle = cc; ctx.fillText(t, lx, ly); lx += w + 10;
+      if (sw) { ctx.strokeStyle = sw; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(lx, ly); ctx.lineTo(lx + 12, ly); ctx.stroke(); }
+      ctx.fillStyle = cc; ctx.fillText(t, lx + (sw ? 18 : 0), ly); lx += w + 10;
     }
   }
 }
@@ -232,4 +237,24 @@ export function sparkSVG(values, w, h, colr, level) {
   const pts = v.map((p, i) => `${sx(i).toFixed(1)},${sy(p).toFixed(1)}`).join(' ');
   const lv = Number.isFinite(level) ? `<line x1="${pad}" x2="${w - pad}" y1="${sy(level)}" y2="${sy(level)}" stroke="var(--muted)" stroke-dasharray="3 3" stroke-width="1"/>` : '';
   return `<svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}" preserveAspectRatio="none" aria-hidden="true">${lv}<polyline points="${pts}" fill="none" stroke="${colr}" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/></svg>`;
+}
+
+// Area sparkline for intraday prices, with a dashed reference line (the previous close). With a key, its points
+// are kept in SPARKS so the page can draw a hover guide and tooltip (y is each point's height as a fraction).
+export const SPARKS = new Map();
+let gradId = 0;
+export function areaSpark(values, { ref = NaN, h = 56, up = true, key = '', times = [], name = '' } = {}) {
+  const v = values.filter(Number.isFinite);
+  if (v.length < 2) return `<div class="ispark none" style="height:${h}px"><span class="note">No intraday data yet</span></div>`;
+  const w = 300, pad = 3;
+  let lo = Math.min(...v), hi = Math.max(...v);
+  if (Number.isFinite(ref)) { lo = Math.min(lo, ref); hi = Math.max(hi, ref); }
+  const sx = (i) => (i / (v.length - 1)) * w, sy = (p) => pad + ((hi - p) / (hi - lo || 1)) * (h - 2 * pad);
+  const line = v.map((p, i) => `${i ? 'L' : 'M'}${sx(i).toFixed(1)} ${sy(p).toFixed(1)}`).join('');
+  const col = up ? 'var(--up)' : 'var(--down)', id = `ag${++gradId}`;
+  const rl = Number.isFinite(ref) ? `<line x1="0" x2="${w}" y1="${sy(ref).toFixed(1)}" y2="${sy(ref).toFixed(1)}" stroke="var(--axis)" stroke-dasharray="3 3" stroke-width="1" vector-effect="non-scaling-stroke"/>` : '';
+  if (key) SPARKS.set(key, { v, t: times.slice(-v.length), y: v.map((p) => sy(p) / h), ref, name });
+  return `<div class="ispark"${key ? ` data-spark="${key}"` : ''} style="height:${h}px"><svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" width="100%" height="${h}" aria-hidden="true">
+    <defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${col}" stop-opacity=".3"/><stop offset="1" stop-color="${col}" stop-opacity="0"/></linearGradient></defs>
+    ${rl}<path d="${line}L${w} ${h}L0 ${h}Z" fill="url(#${id})"/><path d="${line}" fill="none" stroke="${col}" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/></svg><i class="sg"></i><i class="sd"></i></div>`;
 }
