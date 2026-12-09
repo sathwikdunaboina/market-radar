@@ -8,6 +8,7 @@ A self-hosted scanner for the Indian stock market (NSE, plus the Sensex), in the
 | **Sectors** | Heatmap of ~240 NSE stocks, including every F&O stock, grouped into 22 sectors (tile size = turnover or size of move, colour = % change). Switch the heatmap to **F&O only** to see just the F&O stocks, each once in its sector. Also a sector strength ranking, most active stocks, and a sortable table per sector with LTP, % change, relative volume (RVol) and a signal arrow; the **F&O** table lists all F&O stocks and comes first. One search box finds a stock in every table at once. Tap any stock for its daily chart. |
 | **Index picks** | The best index options to buy right now, recalculated every minute. Nifty 50 by default, with up to four of its strikes; choose Bank Nifty, Fin Nifty or Sensex the same way, or **All indices** for the best four across them (at most two per index). The choice is remembered. An index gets a pick when its 5-minute sentiment score holds beyond ±40 for two bars in a row and its trend ribbon, price against its session average and member breadth all agree (calls up, puts down). New entries from 09:45 to 13:30 IST; outside those hours picks show as **Watch**. Strikes from two in the money to three out of the money are scored out of 100 for trend strength, the OI shift near the money, the option's own build-up (price and OI), liquidity, delta, room to the next OI wall and IV. Each pick shows the last price, a bar from stop loss to target with the price now and the profit-lock step, the score broken into its seven parts, a stop loss and a target (set on the index from the trend ribbon or ATR, carried to the premium by delta), when to move the stop into profit, reward to risk, the cost of one lot (with Upstox), when it appeared and the reasons. Contracts expiring today or tomorrow are skipped for the next expiry. A card per index ticks off every check (option chain, enough bars, sentiment beyond ±40, held for two bars, trend ribbon, VWAP and breadth agreeing, entry hours), so you can see what an index is waiting for. A rule-based screen, not advice. |
 | **Stock picks** | The same picks for options on F&O stocks such as Tata Steel, Tata Motors, Adani Enterprises and Reliance, on their own tab. Checking every F&O stock's option chain each minute would take hundreds of requests, so the day's F&O movers (0.5% or more) are first ranked by the size of the move, where they trade in the day's range, volume against usual, their side of the 20-day EMA and their sector's move. The top ten, plus up to eight stocks you pin, then go through the Index picks checks on their own 5-minute candles (sector breadth stands in for member breadth) and strike scoring, one strike per stock, top six shown. Stops and targets are set on the stock's price. Each shortlisted stock gets a card with its checks and why it was shortlisted. **These rules were tuned on index options and are not backtested on stocks**: stock options are less liquid and react to company news. |
+| **Order flow** | Every F&O stock's session on one screen. A **session fan** draws each stock's change since the previous close through the day (green above zero, red below; hover for a name, tap to inspect). **Tiles** for the bullish and bearish sides show volume at price for today, with an estimated bought/sold split, the value area, the busiest price, VWAP and any nearby **order block** (the last opposite bar before a sharp breakout move). Each tile also shows the **futures build-up** (long build-up, short covering, short build-up, long unwinding) and a **flow score** out of 100 from five signals: price against VWAP, price against the busiest price, the share bought, futures OI and bids against offers in the order book. Sort by move, score or nearness to an order block, and filter by side or sector. An inspector shows the chosen stock's 5-minute chart with its order blocks, a large volume profile and each signal. OI and the order book need Upstox. The split is estimated from candles, and the screen is not backtested. |
 | **Index sentiment** | Intraday candles for Nifty 50, Bank Nifty, Fin Nifty or Sensex (1m / 3m / 5m / 15m) with VWAP and EMA 21, a buy/sell sentiment dial built from 8 indicators, and an open-interest-by-strike chart with PCR, max pain, support and resistance from the option chain (Upstox, or NSE without it). |
 | **Swing scanner** | 10-day breakouts, 50-day breakouts and a reversal radar from daily candles, as cards with sparklines and % move since the signal. Filter to **F&O only** for stocks you can trade in futures and options. |
 | **Option chain** | Full chain for Nifty, Bank Nifty, Fin Nifty, Sensex and every F&O stock: calls and puts side by side with OI (and bars), change in OI, volume, IV, LTP and its change, in-the-money shading, the spot price line, and totals. Pick any expiry; show ±10, ±20 or all strikes. Above the table: put-call ratio, max pain, ATM IV, and support and resistance from the highest put and call OI, plus the lot size from Upstox. Open it from the tab, from a stock's popup (**Option chain** button) or from the OI panel on Index sentiment. |
@@ -53,6 +54,7 @@ How it stays live:
 - **Ticks**: one WebSocket subscription for every stock and index in `universe.json` (Node 22+). The page picks up new prices every 2 seconds.
 - **If the stream drops** or goes quiet for a minute while NSE is open, the server polls Upstox quotes every 3 seconds and retries the stream after 5 minutes. On Node 18 to 21 it polls all the time, which is still real-time to within a few seconds.
 - **Candles**: 200 days of daily history once a day, plus intraday 1m / 3m / 5m / 15m candles from Upstox.
+- **Order flow**: 5-minute candles for every F&O stock, fetched one stock at a time so each is refreshed every 6 minutes in session (about 36 requests a minute, inside Upstox's candle limit of about 2,000 per 30 minutes). Live ticks keep the latest bar current in between and supply the bid and ask quantity waiting and the average traded price. Futures open interest comes from one batch quote a minute. The previous close's OI is fetched once a day per contract, one a second. Without Upstox, the screen uses Yahoo's delayed 5-minute candles, refreshed every 5 minutes, and leaves out OI and the order book.
 
 Notes:
 
@@ -92,6 +94,7 @@ The bot stays quiet on its first scan after a restart, then sends each new setup
 | `REFRESH_SECONDS` | 60 | How often the server reloads stock prices on weekdays from 09:00 to 16:00 IST |
 | `CLOSED_REFRESH_SECONDS` | 900 | The same overnight and at weekends, when prices do not change |
 | `CONCURRENCY` | 8 | Parallel requests to Yahoo |
+| `FLOW_RATE` | 1.5 | Order flow: candle requests started per second while it catches up (each stock is still refreshed only every 6 minutes) |
 | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | unset | Turn on Telegram alerts |
 | `UPSTOX_API_KEY` / `UPSTOX_API_SECRET` | unset | Your Upstox app's credentials; turns on the Upstox login |
 | `UPSTOX_REDIRECT_URI` | `http://localhost:PORT/upstox/callback` | Must match the Redirect URL in your Upstox app |
@@ -165,13 +168,14 @@ Seven weeks is a small sample (resampling the days puts the current rules' win r
 ```
 server.js            HTTP server, caching, refresh loop, bot scheduling
 lib/providers.js     Yahoo and NSE fetchers
-lib/upstox.js        Upstox login, candles, quotes, option chain and tick stream
+lib/upstox.js        Upstox login, candles, quotes, option chain, futures and tick stream
+lib/flow.js          Order flow book: 5-minute candles for the F&O stocks, kept current from ticks
 lib/bot.js           Alert detection and Telegram sender
 lib/backtest.js      Replays the Index picks rules on past candles (run with backtest.js)
 public/index.html    The app
 public/js/app.js     Screens and interaction
-public/js/analytics.js  Indicators, scans, sentiment, treemap layout
-public/js/charts.js  Canvas candlestick chart, gauge, sparklines
+public/js/analytics.js  Indicators, scans, sentiment, picks, volume profile, order blocks, treemap layout
+public/js/charts.js  Canvas candlestick chart with order-block zones, session fan, gauge, sparklines
 public/js/data.js    Live API client with simulated fallback
 public/js/demo.js    Simulated market for offline use
 public/universe.json Sectors and indices

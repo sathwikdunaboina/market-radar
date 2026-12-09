@@ -18,6 +18,7 @@
     <a href="#sectors" data-v="sectors"><svg class="ti" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2.5"/><path d="M3 13h9M12 3v18M12 9h9"/></svg>Sectors</a>
     <a href="#picks" data-v="picks"><svg class="ti" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/></svg>Index picks</a>
     <a href="#stocks" data-v="stocks"><svg class="ti" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3v4M7 17v4M17 6v3M17 15v4"/><rect x="4.5" y="7" width="5" height="10" rx="1.2"/><rect x="14.5" y="9" width="5" height="6" rx="1.2"/></svg>Stock picks</a>
+    <a href="#flow" data-v="flow"><svg class="ti" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l14-7M7 12h14M7 12l14 7"/></svg>Order flow</a>
     <a href="#sentiment" data-v="sentiment"><svg class="ti" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 17a8 8 0 0 1 16 0"/><path d="M12 17l4.5-5.5"/></svg>Index sentiment</a>
     <a href="#swing" data-v="swing"><svg class="ti" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17l6-6 4 4 8-8"/><path d="M15 7h6v6"/></svg>Swing scanner</a>
     <a href="#chain" data-v="chain"><svg class="ti" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 9.5h18M3 15h18M12 4v16"/></svg>Option chain</a>
@@ -175,6 +176,50 @@
     <p class="note fine">A mechanical screen for research, not investment advice. Stock options can be illiquid and the buyer can lose the whole premium quickly. Check the live price, the spread and your own risk before any trade.</p>
   </section>
 
+  <section class="view" id="v-flow" hidden>
+    <div class="head">
+      <div>
+        <h1 id="fl-title">Order flow</h1>
+        <p class="sub">Every F&amp;O stock's session on one screen: how far each has moved, where today's volume traded, whether buyers or sellers led, futures open interest, and order-block zones where a sharp move started. Tap a line or a tile to inspect a stock.</p>
+      </div>
+      <div class="figs" id="fl-figs"></div>
+    </div>
+    <div class="controls">
+      <div class="seg" id="fl-side" role="group" aria-label="Side"><button data-side="all">All</button><button data-side="bull">Bullish</button><button data-side="bear">Bearish</button></div>
+      <div class="seg" id="fl-sort" role="group" aria-label="Sort tiles by"><span class="seg-l">Sort</span><button data-sort="move">Biggest move</button><button data-sort="score">Flow score</button><button data-sort="block">Near an order block</button></div>
+      <label class="sel"><span class="seg-l">Sector</span><select id="fl-sec" aria-label="Sector"></select></label>
+    </div>
+    <div class="fl-top">
+      <div class="panel">
+        <div class="ph"><h2>Session fan</h2><span class="note" id="fl-fan-n"></span><span class="lg"><i style="background:var(--up)"></i>Up on the day <i style="background:var(--down)"></i>Down</span></div>
+        <div class="fan" id="fl-fan"></div>
+      </div>
+      <div class="panel">
+        <div class="ph"><h2>Sectors</h2><span class="note">F&amp;O members, average change</span></div>
+        <div class="fl-secs" id="fl-secs"></div>
+      </div>
+    </div>
+    <div class="panel fl-insp" id="fl-insp"></div>
+    <div class="panel">
+      <div class="ph"><h2 id="fl-bull-h">Bullish</h2><span class="note" id="fl-bull-n"></span><span class="lg"><i style="background:var(--up)"></i>Bought <i style="background:var(--down)"></i>Sold <i class="ln" style="border-color:var(--s1)"></i>VWAP <i class="bx"></i>Order block</span></div>
+      <div class="tiles" id="fl-bull"></div>
+    </div>
+    <div class="panel">
+      <div class="ph"><h2 id="fl-bear-h">Bearish</h2><span class="note" id="fl-bear-n"></span></div>
+      <div class="tiles" id="fl-bear"></div>
+    </div>
+    <details class="panel pk-how">
+      <summary>How to read order flow</summary>
+      <p><b>Session fan.</b> One line per F&amp;O stock: its change from the previous close through today, on 5-minute bars. A wide fan with most lines above zero is a broad rally; lines bunched near zero mean a quiet market.</p>
+      <p><b>Volume at price.</b> Each tile stacks today's volume by price, highest price at the top. A bar's volume is spread over its high-low range, and the share bought is estimated from where the bar closed in that range: green for bought, red for sold. These are estimates from 5-minute candles, not a record of every trade. The brightest rows are the value area, which holds 70% of the day's volume, and the outlined row is the busiest price (point of control). The blue dashed line is VWAP, the white mark the last price.</p>
+      <p><b>Order blocks.</b> A bullish block is the last down bar before a burst of up bars that breaks above the highs of the previous eight bars and moves at least 1.5 ATR. Traders watch the block's range for buyers to step in again if price comes back. It stops counting once a bar closes below it. Bearish blocks are the mirror image. Only today's and the previous session's 5-minute bars are used.</p>
+      <p><b>Futures build-up</b> (needs Upstox): price up with open interest up is long build-up, price up with OI down short covering, price down with OI up short build-up, and price down with OI down long unwinding.</p>
+      <p><b>Flow score</b>, out of 100, for the direction of today's move. Five signals each agree or not: price against VWAP, price against the busiest price, the estimated share bought (55% or more for a rise, 45% or less for a fall), futures build-up and bids against offers waiting in the order book (1.2 times or more). Missing signals are left out, not counted against. Agreement is worth 50, the size of the move 20 (full at 3%), volume against usual 15 (full at twice usual) and an order block on that side 15 (inside it) or 10 (within 0.5%).</p>
+      <p><b>Where the data comes from.</b> With Upstox: 5-minute candles fetched for every F&amp;O stock in turn (each one every six minutes, inside Upstox's request limits) and updated from live ticks in between, futures OI once a minute, and the bid and ask quantity waiting. With Yahoo: 5-minute candles delayed about 15 minutes, with no OI or order book, so those two signals are left out. Not backtested: use it to find stocks worth a closer look.</p>
+    </details>
+    <p class="note fine">Research only, not investment advice. Volume splits and order blocks are estimates from candles.</p>
+  </section>
+
   <section class="view" id="v-sentiment" hidden>
     <div class="head">
       <div>
@@ -265,6 +310,7 @@
       <dt>Reversal</dt><dd>RSI(14) below 32 in the prior three sessions, then a green candle closing above the previous high (bullish); the mirror image above 68 (bearish).</dd>
       <dt>Sentiment dial</dt><dd>Average vote of price vs VWAP, EMA 9 vs 21, RSI 14, MACD histogram, trend ribbon, move since open, member breadth and put-call ratio. Above +60 strong buy, +20 buy, −20 to +20 neutral.</dd>
       <dt>Index picks</dt><dd>Index options scored out of 100 for trend strength, OI shift, the option's own build-up, liquidity, delta, room to the next OI wall and IV. Nifty 50 by default. The full rules are on the Index picks screen.</dd>
+      <dt>Order flow</dt><dd>Every F&amp;O stock's session at once: a fan of intraday moves, volume by price with an estimated buy and sell split, order-block zones, futures build-up and a flow score out of 100. The full method is on the Order flow screen.</dd>
       <dt>Stock picks</dt><dd>The same rules applied to options on F&amp;O stocks, after a shortlist of the day's strongest F&amp;O movers. One strike per stock. Not backtested on stocks.</dd>
       <dt>Trend ribbon</dt><dd>EMA of close with a trailing stop at an ATR(10) multiple. It only moves in the trend's direction; a close through it reverses the trend.</dd>
     </dl>

@@ -1,6 +1,6 @@
 // Simulated market data with the same shapes as the live API, used when no live feed is reachable.
 // Deterministic per day; a simulated session clock advances one market minute every 4 seconds so the page moves.
-import { istParts, istDateKey, marketStatus, SESSION_OPEN, chainRow, bsPrice } from './analytics.js';
+import { istParts, istDateKey, marketStatus, SESSION_OPEN, chainRow, bsPrice, resample } from './analytics.js';
 
 const DAY = 86400000, IST = 330 * 60000, SESSION_MIN = 375;
 const loaded = Date.now();
@@ -162,6 +162,28 @@ export function stockCandles(universe, sym, sessions = 1) {
     }
   }
   return out;
+}
+
+// Order flow for the F&O stocks, shaped like the server's /api/flow: 5-minute candles for the previous session and
+// today, simulated futures OI (most risers adding OI, some covering; the mirror for fallers) and bid and ask
+// quantity leaning with the move. Recomputed once per simulated minute.
+let flowCache = null;
+export function flow(universe) {
+  const b = build(universe), m = simMinute();
+  if (flowCache && flowCache.key === b.key && flowCache.m === m) return flowCache.v;
+  const fno = (universe.sectors.find((s) => s.fno) || { stocks: [] }).stocks, stocks = {};
+  for (const sym of fno) {
+    const s = b.stocks[sym];
+    if (!s) continue;
+    const r = rng(hash(sym + b.key + 'oi')), move = s.path[m], lean = Math.tanh(move / s.vol);
+    const prevOi = Math.round(Math.exp(Math.log(2e6) + r() * Math.log(40)) / 100) * 100;
+    const adds = r() < 0.68, oiChg = (adds ? 1 : -1) * (0.01 + r() * 0.07) * (0.25 + 0.75 * (m / SESSION_MIN));
+    const q = prevOi * 0.004, tbq = Math.round(q * Math.max(0.2, 1 + 0.7 * lean + 0.35 * gauss(r))), tsq = Math.round(q * Math.max(0.2, 1 - 0.7 * lean + 0.35 * gauss(r)));
+    stocks[sym] = { c: resample(stockCandles(universe, sym, 2), 5), oi: Math.round(prevOi * (1 + oiChg)), prevOi, tbq, tsq, atp: null, tick: null };
+  }
+  const v = { asOf: Date.now(), source: 'demo', feed: 'demo', total: fno.length, covered: Object.keys(stocks).length, stocks };
+  flowCache = { key: b.key, m, v };
+  return v;
 }
 
 // ---------- option chains (Black-Scholes prices on an IV smile) ----------

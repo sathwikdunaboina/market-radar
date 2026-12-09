@@ -291,3 +291,57 @@ test('option picks for stocks: one strike per stock', () => {
   assert.deepEqual(r.picks.map((q) => q.side).sort(), ['CE', 'PE']);
   assert.ok(r.candidates > 2);
 });
+
+// ---------- order flow ----------
+test('volume profile spreads each bar over its range and estimates the share bought', () => {
+  const c = [[0, 100, 102, 100, 102, 1000], [1, 101, 101, 99, 99, 3000]]; // closes at its high, then at its low
+  const p = A.volumeProfile(c, { bins: 4 });
+  assert.equal(p.total, 4000);
+  assert.equal(p.buyPct, 25);
+  assert.deepEqual(p.rows.map((r) => Math.round(r.vol)), [1125, 1375, 1125, 375]);
+  assert.deepEqual(p.rows.map((r) => Math.round(r.buy)), [0, 250, 375, 375]);
+  assert.equal(p.pocI, 1);
+  assert.deepEqual(p.vaI, [0, 2]);
+  assert.equal(A.volumeProfile([[0, 1, 1, 1, 1, 0]]), null);
+});
+
+test('order blocks: the last down bar before a breakout burst, then tested and broken', () => {
+  const t0 = Date.UTC(2026, 11, 8, 3, 45), M5 = 300000;
+  const c = Array.from({ length: 16 }, (_, i) => [t0 + i * M5, 100, 100.5, 99.5, i % 2 ? 100.1 : 99.9, 1000]);
+  c.push([t0 + 16 * M5, 100.2, 100.3, 99.6, 99.7, 1000]);   // the down bar
+  c.push([t0 + 17 * M5, 99.8, 101.8, 99.8, 101.7, 3000]);   // burst above the last 8 highs, 2 points from 99.7
+  c.push([t0 + 18 * M5, 101.7, 102.2, 101.6, 102, 1500]);
+  c.push([t0 + 19 * M5, 102, 102, 100.2, 100.8, 1500]);     // back into the block
+  c.push([t0 + 20 * M5, 100.8, 101.6, 100.7, 101.5, 1000]);
+  const obs = A.orderBlocks(c).filter((b) => b.dir > 0);
+  assert.equal(obs.length, 1);
+  assert.deepEqual([obs[0].top, obs[0].bot, obs[0].i, obs[0].confirm, obs[0].tests, obs[0].broken], [100.3, 99.6, 16, 17, 1, false]);
+  assert.equal(A.nearestBlock(obs, 101, 1).status, 'away');
+  assert.equal(A.nearestBlock(obs, 100.4, 1).status, 'near');
+  assert.equal(A.nearestBlock(obs, 100, 1).status, 'in');
+  assert.equal(A.nearestBlock(obs, 100, -1), null);
+  c.push([t0 + 21 * M5, 101.5, 101.5, 99.2, 99.4, 2000]);   // closes below it
+  assert.equal(A.orderBlocks(c).find((b) => b.i === 16).broken, true);
+});
+
+test('futures OI build-up readings', () => {
+  assert.deepEqual([[1, 2], [1, -2], [-1, 2], [-1, -2]].map(([p, o]) => A.oiBuildup(p, o).label), ['Long build-up', 'Short covering', 'Short build-up', 'Long unwinding']);
+  assert.equal(A.oiBuildup(1, NaN), null);
+  assert.equal(A.oiBuildup(0, 3), null);
+});
+
+test('flow read: five signals for the day\'s direction, missing inputs left out', () => {
+  const t0 = Date.UTC(2026, 11, 8, 3, 45), M5 = 300000;
+  const prev = Array.from({ length: 20 }, (_, i) => [t0 - 86400000 + i * M5, 98, 98.5, 97.5, 98, 1000]);
+  const today = Array.from({ length: 30 }, (_, i) => { const p = 100 + i * 0.1; return [t0 + i * M5, p - 0.05, p + 0.05, p - 0.1, p + 0.04, 1000 + 50 * i]; });
+  const x = { sym: 'RUN', candles: [...prev, ...today], price: 102.94, pct: 2, rvol: 2, oi: 110, prevOi: 100, tbq: 1500, tsq: 1000 };
+  const r = A.flowRead(x);
+  assert.equal(r.dir, 1);
+  assert.deepEqual(Object.fromEntries(Object.entries(r.sig).map(([k, s]) => [k, s.vote])), { vwap: 1, poc: 1, buy: 1, oi: 1, book: 1 });
+  assert.equal(r.buildup.label, 'Long build-up');
+  assert.equal(r.agree, 5); assert.equal(r.avail, 5);
+  assert.equal(r.score, Math.round(100 * (0.5 + 0.2 * (2 / 3) + 0.15)));
+  const bare = A.flowRead({ ...x, oi: NaN, prevOi: 0, tbq: 0, tsq: 0 });
+  assert.equal(bare.avail, 3); assert.equal(bare.sig.oi, null); assert.equal(bare.sig.book, null);
+  assert.equal(A.flowRead({ ...x, pct: 0.01 }).dir, 0);
+});

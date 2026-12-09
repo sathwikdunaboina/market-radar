@@ -67,6 +67,18 @@ export async function getOptions(id, expiry) {
   return d || { unavailable: true, reason: id === 'SENSEX' ? 'Sensex options trade on BSE. With the server running and Upstox connected they appear here.' : `${id} is not in F&O, so it has no options.` };
 }
 
+// Order flow for the F&O stocks. With the server running, its data even while it is still loading (covered < total),
+// unless `demoIfEmpty` (the rest of the page is on simulated prices too).
+export async function getFlow(demoIfEmpty = false) {
+  if (state.live) {
+    try {
+      const j = await api('api/flow');
+      if (j && j.stocks && (j.covered || !demoIfEmpty)) return j;
+    } catch (e) { console.warn(e); }
+  }
+  return demo.flow(state.universe);
+}
+
 export async function getServerAlerts(since = 0) {
   if (!state.live) return [];
   try { return (await api(`api/alerts?since=${since}`)).alerts || []; } catch { return []; }

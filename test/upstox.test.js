@@ -13,18 +13,19 @@ import { fakeUpstox, FNO_CSV, int, dbl, str, msg, ohlc } from './fixtures/fake-u
 test('F&O list from NSE\'s lot file and from Upstox\'s instruments file', () => {
   assert.deepEqual(parseFnoLots(FNO_CSV), ['AAA', 'BBB']);
   assert.deepEqual(parseFnoLots('UNDERLYING,SYMBOL,DEC-26\nNIFTY 50,NIFTY,65\nMAHINDRA & MAHINDRA LTD,M&M,200\nBAJAJ AUTO LIMITED,BAJAJ-AUTO,75\n360 ONE WAM LIMITED,360ONE,500\nNIFTY NEXT 50,NIFTYNXT50,25\n'), ['M&M', 'BAJAJ-AUTO', '360ONE']);
-  const { list, fno } = parseInstruments([
+  const { list, fno, fut } = parseInstruments([
     { segment: 'NSE_EQ', instrument_type: 'EQ', trading_symbol: 'AAA', instrument_key: 'NSE_EQ|A' },
     { segment: 'NSE_EQ', instrument_type: 'EQ', trading_symbol: 'BBB', instrument_key: 'NSE_EQ|B' },
     { segment: 'NSE_EQ', instrument_type: 'EQ', trading_symbol: 'CCC', instrument_key: 'NSE_EQ|C' },
-    { segment: 'NSE_FO', instrument_type: 'FUT', underlying_key: 'NSE_EQ|A', instrument_key: 'NSE_FO|1' },
-    { segment: 'NSE_FO', instrument_type: 'FUT', underlying_key: 'NSE_EQ|A', instrument_key: 'NSE_FO|2' },
+    { segment: 'NSE_FO', instrument_type: 'FUT', underlying_key: 'NSE_EQ|A', instrument_key: 'NSE_FO|1', expiry: Date.UTC(2027, 0, 26, 10) },
+    { segment: 'NSE_FO', instrument_type: 'FUT', underlying_key: 'NSE_EQ|A', instrument_key: 'NSE_FO|2', expiry: Date.UTC(2026, 11, 29, 10) },
     { segment: 'NSE_FO', instrument_type: 'FUT', underlying_type: 'EQUITY', underlying_symbol: 'CCC', instrument_key: 'NSE_FO|3' },
     { segment: 'NSE_FO', instrument_type: 'FUT', underlying_key: 'NSE_INDEX|Nifty 50', instrument_key: 'NSE_FO|4' },
     { segment: 'NSE_FO', instrument_type: 'CE', underlying_key: 'NSE_EQ|B', instrument_key: 'NSE_FO|5' },
   ]);
   assert.equal(list.length, 3);
   assert.deepEqual(fno, ['AAA', 'CCC'], 'stocks with futures only; options alone and index futures do not count');
+  assert.deepEqual(fut, { AAA: [['2026-12-29', 'NSE_FO|2'], ['2027-01-26', 'NSE_FO|1']] }, 'futures by expiry, nearest first');
 });
 
 test('decode a V3 feed message: stock full feed, index full feed, plain LTPC', () => {
@@ -34,7 +35,7 @@ test('decode a V3 feed message: stock full feed, index full feed, plain LTPC', (
       ...msg(1, ltpc(1234.5, 1200)),
       ...msg(2, msg(1, [...int(1, 10), ...dbl(2, 1234), ...int(3, 5), ...dbl(4, 1235)])), // marketLevel, skipped
       ...msg(4, [...msg(1, ohlc('1d', 1210, 1240, 1205, 1234.5, 999)), ...msg(1, ohlc('I1', 1, 2, 0.5, 1.5, 7))]),
-      ...dbl(5, 1222.2), ...int(6, 123456), ...dbl(7, 0), ...int(16, 1), // atp, vtt, oi, casEligible
+      ...dbl(5, 1222.2), ...int(6, 123456), ...dbl(7, 0), ...dbl(9, 5000), ...dbl(10, 4000), ...int(16, 1), // atp, vtt, oi, tbq, tsq, casEligible
     ]),
   ]);
   const index = msg(2, msg(2, [...msg(1, ltpc(26000.5, 25900)), ...msg(2, msg(1, ohlc('1d', 25950, 26050, 25900, 26000.5, 0)))]));
@@ -47,6 +48,7 @@ test('decode a V3 feed message: stock full feed, index full feed, plain LTPC', (
   const s = d.feeds['NSE_EQ|INE002A01018'];
   assert.equal(s.ltp, 1234.5); assert.equal(s.cp, 1200); assert.equal(s.ltt, 1765090000123); assert.equal(s.vtt, 123456);
   assert.deepEqual([s.day.open, s.day.high, s.day.low, s.day.close, s.day.vol], [1210, 1240, 1205, 1234.5, 999]);
+  assert.deepEqual([s.atp, s.oi, s.tbq, s.tsq], [1222.2, 0, 5000, 4000]);
   const ix = d.feeds['NSE_INDEX|Nifty 50'];
   assert.equal(ix.ltp, 26000.5); assert.equal(ix.day.high, 26050);
   assert.equal(d.feeds['NSE_EQ|X'].ltp, 5.5);
@@ -186,4 +188,12 @@ test('stream ticks over the Upstox WebSocket feed into prices', { timeout: 60000
   assert.equal(q.feed, 'stream'); assert.equal(q.stocks.AAA[5], 777);
   const m = await j('/api/market');
   assert.equal(m.stocks.BBB.at(-1)[4], 250.5, 'cached market body is refreshed by ticks');
+
+  // Order flow: 5-minute candles for the F&O stocks, the futures' OI now and at the last close, bid and ask quantity.
+  const f = await until(async () => { const f = await j('/api/flow'); return f.stocks.AAA && f.stocks.AAA.oi && f.stocks.AAA.prevOi && f; });
+  assert.equal(f.source, 'upstox'); assert.equal(f.total, 1); assert.equal(f.covered, 1);
+  const a = f.stocks.AAA;
+  assert.ok(a.c.length >= 3, 'previous session and today');
+  assert.deepEqual([a.oi, a.prevOi], [5500, 5000]);
+  assert.ok(fake.paths.some((p) => /historical-candle\/intraday\/NSE_EQ%7CINE000A00001\/minutes\/5$/.test(p)), 'today\'s 5-minute candles');
 });

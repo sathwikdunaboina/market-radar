@@ -22,7 +22,7 @@ export class CandleChart {
     this.cv.setAttribute('aria-label', opts.label || 'Candlestick chart');
     el.appendChild(this.cv);
     this.ctx = this.cv.getContext('2d');
-    this.c = []; this.lines = []; this.band = null; this.markers = []; this.levels = [];
+    this.c = []; this.lines = []; this.band = null; this.markers = []; this.levels = []; this.zones = [];
     this.count = 0; this.offset = 0; this.hover = null; this.py = null; this.raf = 0;
     this.ro = new ResizeObserver(() => this.draw());
     this.ro.observe(el);
@@ -45,9 +45,10 @@ export class CandleChart {
   schedule() { if (!this.raf) this.raf = requestAnimationFrame(() => { this.raf = 0; this.draw(); }); }
   zoom(f) { const n = this.c.length; const cur = this.count || (this.geom ? this.geom.count : n); this.count = Math.max(15, Math.min(n, Math.round(cur * f))); this.draw(); }
   reset() { this.count = 0; this.offset = 0; this.draw(); }
-  set({ candles = [], lines = [], band = null, markers = [], levels = [], keepView = false }) {
+  // zones: [{from: bar index, top, bot, color, label}], shaded from that bar to the right edge (order blocks).
+  set({ candles = [], lines = [], band = null, markers = [], levels = [], zones = [], keepView = false }) {
     if (!keepView) { this.count = 0; this.offset = 0; }
-    Object.assign(this, { c: candles, lines, band, markers, levels });
+    Object.assign(this, { c: candles, lines, band, markers, levels, zones });
     this.draw();
   }
   draw() {
@@ -75,6 +76,7 @@ export class CandleChart {
     const take = (v) => { if (Number.isFinite(v)) { lo = Math.min(lo, v); hi = Math.max(hi, v); } };
     for (let i = start; i < endI; i++) { take(c[i][3]); take(c[i][2]); for (const l of this.lines) take(l.values[i]); if (this.band) { take(this.band.a[i]); take(this.band.b[i]); } }
     for (const lv of this.levels) if (lv.price > lo - (hi - lo) * 0.6 && lv.price < hi + (hi - lo) * 0.6) take(lv.price);
+    for (const z of this.zones) if (z.from < endI && z.bot > lo - (hi - lo) * 0.6 && z.top < hi + (hi - lo) * 0.6) { take(z.top); take(z.bot); }
     const padP = (hi - lo) * 0.07 || hi * 0.01; lo -= padP; hi += padP;
     const y = (p) => padT + ((hi - p) / (hi - lo)) * priceH;
     const x = (i) => padL + (i - start + 0.5) * step;
@@ -113,6 +115,23 @@ export class CandleChart {
         for (let k = j; k >= i; k--) ctx.lineTo(x(k), y(b[k]));
         ctx.closePath(); ctx.fillStyle = colr; ctx.fill();
         i = j + 1;
+      }
+    }
+    // zones: a translucent box from the block's bar to the right edge, outlined in its colour
+    for (const z of this.zones) {
+      if (z.from >= endI) continue;
+      const x0 = Math.max(padL, x(Math.max(z.from, start)) - step / 2), y0 = y(z.top), y1 = y(z.bot), zc = paint(z.color);
+      ctx.fillStyle = zc; ctx.globalAlpha = 0.14; ctx.fillRect(x0, y0, padL + plotW - x0, Math.max(1, y1 - y0));
+      ctx.globalAlpha = 0.7; ctx.strokeStyle = zc; ctx.lineWidth = 1; ctx.strokeRect(Math.round(x0) + 0.5, Math.round(y0) + 0.5, Math.round(padL + plotW - x0) - 1, Math.max(1, Math.round(y1 - y0)));
+      ctx.globalAlpha = 1;
+      if (z.label) {
+        ctx.font = '600 11px Inter, system-ui, sans-serif';
+        const tw = ctx.measureText(z.label).width, lx = padL + plotW - tw - 10, ly = Math.max(padT + 9, Math.min(padT + priceH - 9, (y0 + y1) / 2));
+        if (lx > x0) {
+          ctx.fillStyle = col.panel; ctx.globalAlpha = 0.85; ctx.fillRect(lx - 4, ly - 8, tw + 8, 16); ctx.globalAlpha = 1;
+          ctx.fillStyle = col.ink; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillText(z.label, lx, ly);
+        }
+        ctx.font = '12px Inter, system-ui, sans-serif';
       }
     }
     // overlay lines
@@ -257,4 +276,125 @@ export function areaSpark(values, { ref = NaN, h = 56, up = true, key = '', time
   return `<div class="ispark"${key ? ` data-spark="${key}"` : ''} style="height:${h}px"><svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" width="100%" height="${h}" aria-hidden="true">
     <defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${col}" stop-opacity=".3"/><stop offset="1" stop-color="${col}" stop-opacity="0"/></linearGradient></defs>
     ${rl}<path d="${line}L${w} ${h}L0 ${h}Z" fill="url(#${id})"/><path d="${line}" fill="none" stroke="${col}" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/></svg><i class="sg"></i><i class="sd"></i></div>`;
+}
+
+// The session fan: every stock's change since the previous close through the day, one thin line each, green when it
+// is up on the day and red when down. Hover finds the nearest line; click picks it. series: [{sym, pts: [[t, %], ...]}]
+export class FanChart {
+  constructor(el, { onPick = () => {}, onHover = () => {}, label = 'Session fan chart' } = {}) {
+    this.el = el; this.onPick = onPick; this.onHover = onHover;
+    this.cv = document.createElement('canvas');
+    this.cv.setAttribute('role', 'img'); this.cv.setAttribute('aria-label', label);
+    el.appendChild(this.cv);
+    this.ctx = this.cv.getContext('2d');
+    this.series = []; this.sel = ''; this.hov = ''; this.x0 = 0; this.x1 = 1; this.raf = 0;
+    new ResizeObserver(() => this.draw()).observe(el);
+    const near = (e) => {
+      const r = this.cv.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top, g = this.g;
+      if (!g || mx < g.padL || mx > g.padL + g.w) return null;
+      const t = this.x0 + ((mx - g.padL) / g.w) * (this.x1 - this.x0);
+      let best = null;
+      for (const s of this.series) {
+        const v = valueAt(s.pts, t);
+        if (v == null) continue;
+        const d = Math.abs(g.y(v) - my);
+        if (d < 18 && (!best || d < best.d)) best = { d, s, v, t: Math.min(t, s.pts[s.pts.length - 1][0]) };
+      }
+      return best;
+    };
+    this.cv.addEventListener('pointermove', (e) => {
+      if (e.pointerType === 'touch') return;
+      const b = near(e), sym = b ? b.s.sym : '';
+      if (sym !== this.hov) { this.hov = sym; this.schedule(); }
+      this.cv.style.cursor = b ? 'pointer' : 'default';
+      this.onHover(b && { sym, pct: b.v, t: b.t }, e);
+    });
+    this.cv.addEventListener('pointerleave', () => { this.hov = ''; this.schedule(); this.onHover(null); });
+    this.cv.addEventListener('click', (e) => { const b = near(e); if (b) this.onPick(b.s.sym); });
+  }
+  schedule() { if (!this.raf) this.raf = requestAnimationFrame(() => { this.raf = 0; this.draw(); }); }
+  set({ series = [], x0, x1, sel = '' }) { Object.assign(this, { series, x0, x1, sel }); this.draw(); }
+  draw() {
+    const W = this.el.clientWidth, H = this.el.clientHeight;
+    if (!W || !H) return;
+    const dpr = window.devicePixelRatio || 1, ctx = this.ctx;
+    if (this.cv.width !== Math.round(W * dpr) || this.cv.height !== Math.round(H * dpr)) { this.cv.width = Math.round(W * dpr); this.cv.height = Math.round(H * dpr); }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
+    const col = { up: cssVar('--up'), down: cssVar('--down'), grid: cssVar('--grid'), axis: cssVar('--axis'), ink: cssVar('--ink'), muted: cssVar('--muted'), panel: cssVar('--panel') };
+    ctx.font = '12px Inter, system-ui, sans-serif';
+    const S = this.series.filter((s) => s.pts.length);
+    if (!S.length) { ctx.fillStyle = col.muted; ctx.textAlign = 'center'; ctx.fillText('Waiting for data…', W / 2, H / 2); this.g = null; return; }
+    const padL = 46, padR = W < 520 ? 84 : 104, padT = 10, padB = 22, w = W - padL - padR, h = H - padT - padB;
+    let lo = 0, hi = 0;
+    for (const s of S) for (const [, v] of s.pts) { if (v < lo) lo = v; if (v > hi) hi = v; }
+    const pad = (hi - lo) * 0.06 || 0.5; lo -= pad; hi += pad;
+    const x = (t) => padL + ((t - this.x0) / (this.x1 - this.x0)) * w, y = (v) => padT + ((hi - v) / (hi - lo)) * h;
+    this.g = { padL, w, y };
+    // grid: % steps on the right, hours along the bottom, a stronger line at 0
+    const ps = niceStep(hi - lo, Math.max(3, Math.floor(h / 48)));
+    ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+    for (let v = Math.ceil(lo / ps) * ps; v <= hi; v += ps) {
+      const yy = Math.round(y(v)) + 0.5;
+      ctx.strokeStyle = Math.abs(v) < ps / 2 ? col.axis : col.grid; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(padL, yy); ctx.lineTo(padL + w, yy); ctx.stroke();
+      ctx.fillStyle = col.muted; ctx.fillText(Math.abs(v) < ps / 2 ? '0%' : `${v > 0 ? '+' : '−'}${Math.abs(+v.toFixed(2))}%`, padL - 6, yy);
+    }
+    ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+    const hrs = (w / ((this.x1 - this.x0) / 3600000)) < 48 ? 2 : 1; // every other hour when the chart is narrow
+    for (let t = Math.ceil(this.x0 / 3600000) * 3600000 + 1800000; t < this.x1; t += hrs * 3600000) { // 10:00, 11:00, ... IST (UTC+5:30)
+      const xx = Math.round(x(t)) + 0.5;
+      if (xx < padL + 16 || xx > padL + w - 16) continue;
+      ctx.strokeStyle = col.grid; ctx.beginPath(); ctx.moveTo(xx, padT); ctx.lineTo(xx, padT + h); ctx.stroke();
+      ctx.fillStyle = col.muted; ctx.fillText(fTime.format(t), xx, H - 6);
+    }
+    ctx.save(); ctx.beginPath(); ctx.rect(padL, padT, w, h); ctx.clip();
+    // every line, thin and faint, one path per colour
+    const lastOf = (s) => s.pts[s.pts.length - 1][1];
+    ctx.lineWidth = 1; ctx.globalAlpha = S.length > 80 ? 0.28 : 0.45; ctx.lineJoin = 'round';
+    for (const [sign, c] of [[1, col.up], [-1, col.down]]) {
+      ctx.beginPath();
+      for (const s of S) {
+        if ((lastOf(s) >= 0 ? 1 : -1) !== sign || s.sym === this.sel || s.sym === this.hov) continue;
+        s.pts.forEach(([t, v], i) => (i ? ctx.lineTo(x(t), y(v)) : ctx.moveTo(x(t), y(v))));
+      }
+      ctx.strokeStyle = c; ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+    const hi2 = S.filter((s) => s.sym === this.sel || s.sym === this.hov);
+    for (const s of hi2) {
+      ctx.lineWidth = s.sym === this.hov ? 2.5 : 2; ctx.strokeStyle = lastOf(s) >= 0 ? col.up : col.down;
+      ctx.beginPath(); s.pts.forEach(([t, v], i) => (i ? ctx.lineTo(x(t), y(v)) : ctx.moveTo(x(t), y(v)))); ctx.stroke();
+      const [lt, lv] = s.pts[s.pts.length - 1];
+      ctx.fillStyle = col.panel; ctx.beginPath(); ctx.arc(x(lt), y(lv), 4.5, 0, 7); ctx.fill();
+      ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x(lt), y(lv), 4.5, 0, 7); ctx.stroke();
+    }
+    ctx.restore();
+    // end labels in the right gutter: the three strongest each way, plus the picked and hovered stocks
+    const ranked = [...S].sort((a, b) => lastOf(b) - lastOf(a));
+    const want = new Map();
+    for (const s of [...ranked.slice(0, 3), ...ranked.slice(-3), ...hi2]) want.set(s.sym, s);
+    const labels = [...want.values()].map((s) => ({ s, v: lastOf(s), yy: y(lastOf(s)) })).sort((a, b) => a.yy - b.yy);
+    for (let i = 1; i < labels.length; i++) labels[i].yy = Math.max(labels[i].yy, labels[i - 1].yy + 14);
+    const over = labels.length ? labels[labels.length - 1].yy - (padT + h) : 0;
+    if (over > 0) for (const l of labels) l.yy -= over;
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    for (const l of labels) {
+      const strong = l.s.sym === this.sel || l.s.sym === this.hov;
+      ctx.fillStyle = l.v >= 0 ? col.up : col.down; ctx.fillRect(padL + w + 6, l.yy - 1, 6, 2);
+      ctx.font = `${strong ? 700 : 500} 11px Inter, system-ui, sans-serif`; ctx.fillStyle = strong ? col.ink : col.muted;
+      let name = l.s.sym;
+      while (name.length > 3 && ctx.measureText(name).width > padR - 18) name = name.slice(0, -2) + '…';
+      ctx.fillText(name, padL + w + 15, l.yy);
+    }
+    ctx.font = '12px Inter, system-ui, sans-serif';
+  }
+}
+// Value of a line at time t, by straight-line interpolation; null before the first point or after the last.
+function valueAt(pts, t) {
+  if (!pts.length || t < pts[0][0] - 1) return null;
+  if (t >= pts[pts.length - 1][0]) return t - pts[pts.length - 1][0] <= 600000 ? pts[pts.length - 1][1] : null;
+  let a = 0, b = pts.length - 1;
+  while (b - a > 1) { const m = (a + b) >> 1; if (pts[m][0] <= t) a = m; else b = m; }
+  const [t0, v0] = pts[a], [t1, v1] = pts[b];
+  return v0 + ((v1 - v0) * (t - t0)) / (t1 - t0 || 1);
 }

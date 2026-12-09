@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { yahooChart, nseOptionChain, nseFnoSymbols, NSE_FNO_URL, mapLimit } from './lib/providers.js';
 import { Upstox } from './lib/upstox.js';
 import { onMarket, alertsSince } from './lib/bot.js';
+import { FlowBook } from './lib/flow.js';
 import { istDateKey, istParts, marketStatus, resample } from './public/js/analytics.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -161,7 +162,14 @@ function applyQuote(kind, id, q) {
   market.body = null;
 }
 function applyQuotes(map) {
-  for (const [key, q] of map) { const ref = idOf[key]; if (ref) applyQuote(ref.kind, ref.id, q); }
+  const seen = new Set(); // each quote is in the map twice, under its instrument key and its symbol alias
+  for (const [key, q] of map) {
+    const ref = idOf[key];
+    if (!ref || seen.has(ref.id)) continue;
+    seen.add(ref.id);
+    applyQuote(ref.kind, ref.id, q);
+    if (ref.kind === 'stocks') flow.onTick(ref.id, { ltp: q.ltp, vtt: q.vol, t: q.t || Date.now(), tbq: q.tbq, tsq: q.tsq, atp: q.atp });
+  }
   market.asOf = Date.now();
 }
 function onFeed(key, f) {
@@ -169,7 +177,51 @@ function onFeed(key, f) {
   if (!ref) return;
   const d = f.day || {};
   applyQuote(ref.kind, ref.id, { ltp: f.ltp, open: d.open, high: d.high, low: d.low, vol: f.vtt || d.vol, t: f.ltt || Date.now() });
+  if (ref.kind === 'stocks') flow.onTick(ref.id, { ltp: f.ltp, vtt: f.vtt || d.vol, t: f.ltt || Date.now(), tbq: f.tbq, tsq: f.tsq, atp: f.atp });
   market.asOf = Date.now();
+}
+
+// ---------- order flow (F&O stocks): 5-minute candles in turn, ticks in between, futures open interest ----------
+// Upstox allows about 2,000 candle requests per 30 minutes, so each stock is re-fetched every 6 minutes in session
+// (about 36 a minute for 213 stocks); ticks keep the forming bar current meanwhile. Yahoo: every 5 minutes.
+const flow = new FlowBook({
+  fetchCandles: async (sym) => {
+    if (flow.source === 'upstox') {
+      const key = keyOf['stocks:' + sym];
+      if (!key) throw new Error('no Upstox instrument key');
+      return up.flowCandles(key);
+    }
+    return (await yahooChart(sym + '.NS', { range: '5d', interval: '5m' })).candles;
+  },
+  every: () => (!tradingHours() ? 30 * 60000 : flow.source === 'upstox' ? 6 * 60000 : 5 * 60000),
+  rate: +env.FLOW_RATE || 1.5, parallel: 2,
+});
+const flowSyms = () => (fnoGroup ? fnoGroup.stocks.filter((s) => STOCKS.includes(s)) : []);
+function syncFlow() {
+  if (market.source === 'yahoo' && env.YAHOO === 'off') return;
+  flow.setSource(market.source); flow.setSymbols(flowSyms()); flow.start();
+}
+// Futures OI: the current figure from one batch quote a minute; the previous session's close once a day per contract,
+// fetched one a second in the background.
+const fut = { key: {}, prev: {}, day: '', quotedAt: 0, busy: false };
+async function refreshOi() {
+  if (fut.busy || !up.ready || market.source !== 'upstox') return;
+  fut.busy = true;
+  try {
+    const today = istDateKey(Date.now());
+    if (fut.day !== today) { fut.day = today; fut.key = {}; fut.prev = {}; }
+    for (const sym of flowSyms()) if (!(sym in fut.key)) fut.key[sym] = await up.futureKey(sym).catch(() => null);
+    const missing = flowSyms().find((sym) => fut.key[sym] && !(sym in fut.prev));
+    if (missing) {
+      fut.prev[missing] = NaN;
+      try { fut.prev[missing] = await up.prevOi(fut.key[missing]); } catch (e) { console.warn(`[flow] previous OI ${missing}: ${e.message}`); }
+    }
+    if (Date.now() - fut.quotedAt > (tradingHours() ? 60000 : 15 * 60000)) {
+      fut.quotedAt = Date.now();
+      const keys = [...new Set(Object.values(fut.key).filter(Boolean))], q = keys.length ? await up.quotes(keys) : new Map();
+      for (const sym of flowSyms()) { const r = q.get(fut.key[sym]); flow.setOi(sym, r && r.oi, fut.prev[sym]); }
+    } else for (const sym of flowSyms()) flow.setOi(sym, NaN, fut.prev[sym]);
+  } catch (e) { console.warn(`[flow] open interest: ${e.message}`); } finally { fut.busy = false; }
 }
 
 let refreshing = null;
@@ -184,7 +236,7 @@ function refreshMarket() {
     market.failed = [...new Set(failed)]; market.asOf = Date.now(); market.body = null;
     const ok = Object.keys(market.stocks).length;
     console.log(`[market] ${market.source}: ${total - market.failed.length}/${total} symbols in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
-    if (ok) onMarket(market.stocks, primary);
+    if (ok) { onMarket(market.stocks, primary); syncFlow(); }
   })().catch((e) => console.error('[market]', e)).finally(() => { refreshing = null; });
   return refreshing;
 }
@@ -311,6 +363,8 @@ async function api(req, res, url) {
       try { return send(req, res, 200, await optionChain(String(q.get('symbol') || '').toUpperCase(), expiry)); }
       catch (e) { if (e.status === 404) return send(req, res, 404, { error: e.message }); throw e; }
     }
+    case '/api/flow':
+      return send(req, res, 200, { asOf: Date.now(), feed: up.status().feed, ...flow.toJSON() });
     case '/api/alerts':
       return send(req, res, 200, { alerts: alertsSince(+q.get('since') || 0) });
     default:
@@ -374,6 +428,7 @@ export function start() {
     // Load the F&O list before the first price fetch (waiting at most 20 s), so the first refresh covers it.
     Promise.race([loadFno(), new Promise((r) => setTimeout(r, 20000))]).finally(marketLoop);
     liveLoop();
+    setInterval(refreshOi, 1000).unref();
   }
   return server;
 }

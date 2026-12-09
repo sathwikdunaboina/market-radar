@@ -481,6 +481,123 @@ export function stockShortlist(stocks, snaps, { fno = [], sectorOf = {}, sectorA
   return out.sort((a, b) => b.score - a.score || Math.abs(b.pct) - Math.abs(a.pct)).slice(0, n);
 }
 
+// ---------- order flow ----------
+// Volume at price from candles: each bar's volume is spread evenly over its high-low range, and the share of it bought
+// is estimated from where the bar closed in that range (closing at the high counts as all bought, at the low all sold).
+// That is an estimate from candles, not a tape of trades. Returns rows from the lowest price up, the point of control
+// (busiest row), the value area (the rows around it holding `va` of the volume) and the share of volume bought.
+export function volumeProfile(c, { bins = 24, va = 0.7 } = {}) {
+  const bars = c.filter(x => x[V] > 0 && x[H] >= x[L] && Number.isFinite(x[C]));
+  if (!bars.length) return null;
+  let lo = Infinity, hi = -Infinity;
+  for (const x of bars) { lo = Math.min(lo, x[L]); hi = Math.max(hi, x[H]); }
+  if (!(hi > lo)) { const pad = Math.max(0.05, lo * 0.0005); lo -= pad; hi += pad; }
+  const step = (hi - lo) / bins, rows = Array.from({ length: bins }, (_, i) => ({ lo: lo + i * step, hi: lo + (i + 1) * step, vol: 0, buy: 0 }));
+  const at = (p) => Math.max(0, Math.min(bins - 1, Math.floor((p - lo) / step)));
+  let total = 0, bought = 0;
+  for (const x of bars) {
+    const span = x[H] - x[L], share = span > 0 ? (x[C] - x[L]) / span : 0.5;
+    total += x[V]; bought += x[V] * share;
+    if (!(span > 0)) { const r = rows[at(x[C])]; r.vol += x[V]; r.buy += x[V] * share; continue; }
+    for (let i = at(x[L]); i <= at(x[H]); i++) {
+      const ov = Math.min(x[H], rows[i].hi) - Math.max(x[L], rows[i].lo);
+      if (ov > 0) { const v = (x[V] * ov) / span; rows[i].vol += v; rows[i].buy += v * share; }
+    }
+  }
+  let poc = 0;
+  rows.forEach((r, i) => { r.sell = r.vol - r.buy; if (r.vol > rows[poc].vol) poc = i; });
+  let a = poc, b = poc, sum = rows[poc].vol;
+  while (sum < va * total && (a > 0 || b < bins - 1)) {
+    const down = a > 0 ? rows[a - 1].vol : -1, up = b < bins - 1 ? rows[b + 1].vol : -1;
+    if (up >= down) sum += rows[++b].vol; else sum += rows[--a].vol;
+  }
+  return { lo, hi, step, rows, pocI: poc, poc: (rows[poc].lo + rows[poc].hi) / 2, vaI: [a, b], vaLo: rows[a].lo, vaHi: rows[b].hi, total, buyPct: (bought / total) * 100 };
+}
+
+// Order blocks on intraday bars. A bullish block is the last down bar before a burst that, within `within` bars,
+// closes above the highest high of the `look` bars up to it, at least `impulse` ATRs above that down bar's close,
+// with every bar of the burst closing up.
+// The block is the down bar's full range. It is broken once a later bar closes below it, and tested each time
+// price trades back into it. Bearish blocks are the mirror image. Bars still forming should be left out.
+export const OB_RULES = { look: 8, within: 3, impulse: 1.5, atrLen: 14, near: 0.5 };
+export function orderBlocks(c, rules = OB_RULES) {
+  const a = atr(c, rules.atrLen), out = [];
+  for (let i = rules.look; i < c.length - 1; i++) {
+    const bar = c[i], dir = bar[C] < bar[O] ? 1 : bar[C] > bar[O] ? -1 : 0, nx = c[i + 1];
+    if (!dir || !(a[i] > 0) || !(dir > 0 ? nx[C] > nx[O] : nx[C] < nx[O])) continue; // the burst starts on the next bar
+    let ref = dir > 0 ? -Infinity : Infinity;
+    for (let k = i - rules.look; k <= i; k++) ref = dir > 0 ? Math.max(ref, c[k][H]) : Math.min(ref, c[k][L]);
+    let j = -1;
+    for (let k = i + 1; k <= Math.min(c.length - 1, i + rules.within); k++) {
+      if (dir * (c[k][C] - c[k][O]) <= 0) break; // every bar of the burst moves the same way
+      if (dir * (c[k][C] - ref) > 0 && dir * (c[k][C] - bar[C]) >= rules.impulse * a[i]) { j = k; break; }
+      if (dir * (c[k][C] - (dir > 0 ? bar[L] : bar[H])) < 0) break;
+    }
+    if (j < 0) continue;
+    const ob = { dir, top: bar[H], bot: bar[L], t: bar[T], i, confirm: j, tests: 0, broken: false };
+    let inside = false;
+    for (let k = j + 1; k < c.length; k++) {
+      if (dir > 0 ? c[k][C] < ob.bot : c[k][C] > ob.top) { ob.broken = true; ob.brokenAt = k; break; }
+      const touch = dir > 0 ? c[k][L] <= ob.top : c[k][H] >= ob.bot;
+      if (touch && !inside) ob.tests++;
+      inside = touch;
+    }
+    out.push(ob);
+  }
+  return out;
+}
+// The unbroken block on the side of `dir` nearest the price: status 'in' (price inside it), 'near' (within
+// rules.near %) or 'away', with the distance in % (0 when inside).
+export function nearestBlock(blocks, price, dir, rules = OB_RULES) {
+  let best = null;
+  for (const b of blocks) {
+    if (b.broken || b.dir !== dir) continue;
+    const dist = price >= b.bot && price <= b.top ? 0 : (dir > 0 ? (price - b.top) / price : (b.bot - price) / price) * 100;
+    if (dist < 0) continue; // price is already through the block's far side but has not closed there yet
+    if (!best || dist < best.dist) best = { ...b, dist };
+  }
+  if (best) best.status = best.dist === 0 ? 'in' : best.dist <= rules.near ? 'near' : 'away';
+  return best;
+}
+
+// Futures open interest against the price move: the classic four readings.
+export function oiBuildup(pct, oiChgPct) {
+  if (!Number.isFinite(pct) || !Number.isFinite(oiChgPct) || !pct || !oiChgPct) return null;
+  return pct > 0 ? (oiChgPct > 0 ? { key: 'long', label: 'Long build-up', dir: 1 } : { key: 'cover', label: 'Short covering', dir: 1 })
+    : (oiChgPct > 0 ? { key: 'short', label: 'Short build-up', dir: -1 } : { key: 'unwind', label: 'Long unwinding', dir: -1 });
+}
+
+// Order-flow read for one F&O stock. x: {sym, candles (5-minute, may include earlier sessions), price, pct, rvol,
+// oi, prevOi (futures), tbq, tsq (bid and ask quantity waiting), atp (average traded price today)}.
+// Five signals vote up (+1), down (−1) or neither (0); a missing input is left out rather than counted against:
+//   vwap: price against today's VWAP     poc: price against today's busiest price
+//   buy: estimated share bought ≥ buyLean% (or ≤ 100 − buyLean%)
+//   oi: futures OI build-up, when OI moved at least minOi%    book: bid quantity ≥ book × ask quantity, or the reverse
+// Score out of 100 for the direction of today's move: signals agreeing (50, as a share of those available), the size
+// of the move (20, full at 3%), relative volume (15, full at 2x) and an order block on that side (15 inside it,
+// 10 within OB_RULES.near %).
+export const FLOW_RULES = { buyLean: 55, minOi: 0.5, book: 1.2, minMove: 0.05 };
+export function flowRead(x, rules = FLOW_RULES, obRules = OB_RULES) {
+  const day = lastSession(x.candles || []), price = x.price, pct = x.pct;
+  const prof = volumeProfile(day), vw = x.atp > 0 ? x.atp : day.length ? vwap(day).at(-1) : NaN;
+  const oiChg = x.prevOi > 0 && Number.isFinite(x.oi) ? (x.oi / x.prevOi - 1) * 100 : NaN, bu = oiBuildup(pct, oiChg);
+  const sgn = (v) => (v > 0 ? 1 : v < 0 ? -1 : 0);
+  const sig = {
+    vwap: Number.isFinite(vw) && Number.isFinite(price) ? { vote: sgn(price - vw), value: vw } : null,
+    poc: prof ? { vote: sgn(price - prof.poc), value: prof.poc } : null,
+    buy: prof ? { vote: prof.buyPct >= rules.buyLean ? 1 : prof.buyPct <= 100 - rules.buyLean ? -1 : 0, value: prof.buyPct } : null,
+    oi: Number.isFinite(oiChg) ? { vote: bu && Math.abs(oiChg) >= rules.minOi ? bu.dir : 0, value: oiChg } : null,
+    book: x.tbq > 0 && x.tsq > 0 ? { vote: x.tbq >= rules.book * x.tsq ? 1 : x.tsq >= rules.book * x.tbq ? -1 : 0, value: x.tbq / x.tsq } : null,
+  };
+  const dir = Math.abs(pct) >= rules.minMove ? sgn(pct) : 0, avail = Object.values(sig).filter(Boolean).length;
+  const agree = dir ? Object.values(sig).filter(s => s && s.vote === dir).length : 0;
+  const closed = day.length > 1 ? x.candles.slice(0, -1) : x.candles || []; // leave out the bar still forming
+  const blocks = orderBlocks(closed, obRules), ob = dir ? nearestBlock(blocks, price, dir, obRules) : null;
+  const obFit = ob ? (ob.status === 'in' ? 1 : ob.status === 'near' ? 2 / 3 : 0) : 0;
+  const score = dir ? Math.round(100 * (0.5 * (avail ? agree / avail : 0) + 0.2 * Math.min(1, Math.abs(pct) / 3) + 0.15 * Math.min(1, (x.rvol || 0) / 2) + 0.15 * obFit)) : 0;
+  return { sym: x.sym, dir, pct, price, score, agree, avail, sig, prof, vwap: vw, oiChg, buildup: bu, blocks, ob };
+}
+
 // ---------- treemap ----------
 // Squarified treemap. items: [{value, ...}] -> same items with x, y, w, h.
 export function squarify(items, x, y, w, h) {

@@ -1,6 +1,6 @@
-import { init, state, getMarket, getIndexCandles, getOptions, getServerAlerts, refreshHealth, getQuotes } from './data.js';
+import { init, state, getMarket, getIndexCandles, getOptions, getServerAlerts, refreshHealth, getQuotes, getFlow } from './data.js';
 import * as A from './analytics.js';
-import { CandleChart, gaugeSVG, sparkSVG, areaSpark, SPARKS } from './charts.js';
+import { CandleChart, FanChart, gaugeSVG, sparkSVG, areaSpark, SPARKS } from './charts.js';
 import { simMinute } from './demo.js';
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -17,7 +17,7 @@ const crore = (x) => (x >= 1e7 ? '₹' + (x / 1e7).toLocaleString('en-IN', { max
 // Broad lists (Nifty 50, F&O, ...) overlap the industry sectors; a stock's home sector is its first industry one.
 const isBroad = (s) => !!(s && (s.broad || s.fno || ['Nifty 50', 'Sensex', 'Mid Select'].includes(s.name)));
 const fnoList = () => new Set((U.sectors.find((s) => s.fno) || { stocks: [] }).stocks);
-const VIEWS = ['home', 'sectors', 'picks', 'stocks', 'sentiment', 'swing', 'chain'];
+const VIEWS = ['home', 'sectors', 'picks', 'stocks', 'flow', 'sentiment', 'swing', 'chain'];
 
 function heat(p) {
   const t = Math.max(-1, Math.min(1, p / 3)), k = Math.abs(t) ** 0.75;
@@ -39,9 +39,9 @@ const S = {
   swingFilter: { bo10: 'all', bo50: 'all', rev: 'all' }, swingAll: {},
   seen: new Set(), primedSwing: false, alerts: [], unread: 0,
   view: 'home', modalSym: null, lastServerAlert: 0, busy: {}, lastIdxKey: '', pickSince: {}, stockSince: {}, intra: {}, tapePx: {},
-  pkIdx: 'NIFTY', pinned: [],
+  pkIdx: 'NIFTY', pinned: [], flSide: 'all', flSort: 'move', flSec: '', flSym: '', flMore: {},
 };
-const PREF_KEYS = ['sizeBy', 'heatScope', 'swingScope', 'idx', 'idxTf', 'chainSym', 'chainRange', 'pkIdx', 'pinned'];
+const PREF_KEYS = ['sizeBy', 'heatScope', 'swingScope', 'idx', 'idxTf', 'chainSym', 'chainRange', 'pkIdx', 'pinned', 'flSide', 'flSort', 'flSec'];
 function loadPrefs() { try { Object.assign(S, JSON.parse(localStorage.getItem('mr-prefs') || '{}')); } catch { /* storage unavailable */ } }
 function savePrefs() { try { localStorage.setItem('mr-prefs', JSON.stringify(Object.fromEntries(PREF_KEYS.map((k) => [k, S[k]])))); } catch { /* ignore */ } }
 const once = (key, fn) => async (...a) => { if (S.busy[key]) return; S.busy[key] = true; try { await fn(...a); } catch (e) { console.error(e); } finally { S.busy[key] = false; } };
@@ -140,6 +140,29 @@ function buildStatic() {
     S.pinned = S.pinned.filter((x) => x !== b.dataset.unpin); savePrefs(); renderPins(); rerunStockPicks();
   });
   renderPins();
+  // order flow
+  segBind('#fl-side', 'side', (v) => { S.flSide = v; }, S.flSide, renderFlow);
+  segBind('#fl-sort', 'sort', (v) => { S.flSort = v; }, S.flSort, renderFlow);
+  $('#fl-sec').addEventListener('change', (e) => { S.flSec = e.target.value; savePrefs(); renderFlow(); });
+  $('#fl-secs').addEventListener('click', (e) => { const b = e.target.closest('[data-flsec]'); if (!b) return; S.flSec = b.dataset.flsec === S.flSec ? '' : b.dataset.flsec; savePrefs(); renderFlow(); });
+  for (const id of ['#fl-bull', '#fl-bear']) $(id).addEventListener('click', (e) => {
+    const more = e.target.closest('[data-flmore]');
+    if (more) { S.flMore[more.dataset.flmore] = true; renderFlow(); return; }
+    const t = e.target.closest('[data-fl]'); if (t) pickFlow(t.dataset.fl, true);
+  });
+  $('#fl-insp').addEventListener('click', (e) => {
+    const c = e.target.closest('[data-flchain]'); if (c) showChain(c.dataset.flchain);
+    const d = e.target.closest('[data-fldaily]'); if (d) openModal(d.dataset.fldaily);
+  });
+  S.fan = new FanChart($('#fl-fan'), {
+    label: 'Session fan: each F&O stock\'s change since the previous close',
+    onPick: (sym) => pickFlow(sym, true),
+    onHover: (h, e) => {
+      if (!h) { S.hideTip(); return; }
+      const r = S.flow && S.flow.map.get(h.sym);
+      S.showTip(`${h.sym}${r && r.sector ? ' · ' + r.sector : ''}\n${fT.format(h.t)} IST  ${P(h.pct)} on the day${r && r.buildup ? '\n' + r.buildup.label : ''}`, e);
+    },
+  });
   // option chain
   buildChain();
   $('#oi-full').addEventListener('click', () => showChain(S.idx));
@@ -149,7 +172,7 @@ function buildStatic() {
     if (light) document.documentElement.dataset.theme = 'light'; else delete document.documentElement.dataset.theme;
     themeBtn.setAttribute('aria-label', light ? 'Switch to the dark theme' : 'Switch to the light theme');
     try { localStorage.setItem('mr-theme', light ? 'light' : 'dark'); } catch { /* ignore */ }
-    S.idxChart.draw(); if (S.mChart) S.mChart.draw(); // canvas charts read the theme's colours when they draw
+    S.idxChart.draw(); if (S.mChart) S.mChart.draw(); S.fan.draw(); if (S.flChart) S.flChart.draw(); // canvas charts read the theme's colours when they draw
   };
   themeBtn.setAttribute('aria-label', document.documentElement.dataset.theme === 'light' ? 'Switch to the dark theme' : 'Switch to the light theme');
   themeBtn.addEventListener('click', () => setTheme(document.documentElement.dataset.theme !== 'light'));
@@ -166,8 +189,10 @@ function buildStatic() {
     tip.style.left = Math.min(window.innerWidth - r.width - 8, e.clientX + 14) + 'px';
     tip.style.top = (e.clientY + 16 + r.height > window.innerHeight ? e.clientY - r.height - 10 : e.clientY + 16) + 'px';
   };
+  S.showTip = showTip; S.hideTip = () => { tip.hidden = true; };
   let hovSpark = null;
   document.addEventListener('pointermove', (e) => {
+    if (e.target.closest && e.target.closest('.fan')) return; // the fan chart shows its own tooltip
     const sp = e.target.closest && e.target.closest('.ispark[data-spark]');
     if (hovSpark && hovSpark !== sp) { hovSpark.classList.remove('hov'); hovSpark = null; }
     const d = sp && e.pointerType !== 'touch' && SPARKS.get(sp.dataset.spark);
@@ -220,6 +245,7 @@ function refreshView() {
   if (S.view === 'home') return refreshHome();
   if (S.view === 'picks') return refreshPicks();
   if (S.view === 'stocks') return refreshStockPicks();
+  if (S.view === 'flow') return refreshFlow();
   if (S.view === 'sentiment') return refreshSentiment();
   if (S.view === 'chain') return refreshChain();
 }
@@ -241,6 +267,7 @@ const refreshMarket = once('market', async () => {
   if (S.modalSym) renderModal(false);
   if (S.view === 'picks' && S.picks) renderPicks();
   if (S.view === 'stocks' && S.spicks) renderStockPicks();
+  if (S.view === 'flow' && S.flowRaw) { buildFlow(); renderFlow(); }
   if (S.view === 'home') renderHome();
 });
 
@@ -920,6 +947,181 @@ function renderStockPicks() {
     return `<div class="rd-m note">${esc(primary[r.id] || '')}${x ? ` · move score <b class="num">${x.score}</b>: ${esc([x.rangePos >= 0.7 ? 'near the day high' : x.rangePos <= 0.3 ? 'near the day low' : 'mid-range', `${x.rvol.toFixed(1)}x volume`, x.trend ? `${x.dir > 0 ? 'above' : 'below'} 20-day EMA` : `${x.dir > 0 ? 'below' : 'above'} 20-day EMA`].join(', '))}` : ' · <span class="chip mini">Pinned</span>'}</div>`;
   }) : '<p class="empty">Nothing to check yet.</p>';
   renderPins();
+}
+
+// ---------------- order flow ----------------
+const M5 = 300000;
+const refreshFlow = once('flow', async () => {
+  await marketReady();
+  S.flowRaw = await getFlow(!S.market || S.market.source === 'demo');
+  buildFlow();
+  if (S.view === 'flow') renderFlow();
+  // While the server is still fetching candles for every stock, check back sooner than the usual minute.
+  if (S.flowRaw.source !== 'demo' && S.flowRaw.covered < S.flowRaw.total) setTimeout(() => { if (S.view === 'flow') refreshFlow(); }, 5000);
+});
+// Read every stock: price and change from the live snapshot when it is for the same session as the candles.
+function buildFlow() {
+  const raw = S.flowRaw; if (!raw) return;
+  const reads = [];
+  for (const [sym, x] of Object.entries(raw.stocks || {})) {
+    const c = x.c || [], day = A.lastSession(c);
+    if (!day.length) continue;
+    const dk = A.istDateKey(day[0][0]), sn = S.snaps[sym], same = sn && A.istDateKey(sn.t) === dk;
+    const before = c.filter((b) => A.istDateKey(b[0]) < dk);
+    const ref = same ? sn.prevClose : before.length ? before[before.length - 1][4] : day[0][1];
+    const price = same ? sn.price : day[day.length - 1][4], pct = (price / ref - 1) * 100;
+    const r = A.flowRead({ sym, candles: c, price, pct, rvol: sn ? sn.rvol : 0, oi: x.oi, prevOi: x.prevOi, tbq: x.tbq, tsq: x.tsq, atp: x.atp });
+    Object.assign(r, { ref, day, sector: primary[sym] || '', raw: x });
+    reads.push(r);
+  }
+  const dk = reads.length ? A.istDateKey(reads[0].day[0][0]) : '';
+  S.flow = { at: Date.now(), src: raw.source, feed: raw.feed, total: raw.total, covered: raw.covered, reads, map: new Map(reads.map((r) => [r.sym, r])), dk };
+}
+const flowRows = () => (S.flow ? S.flow.reads.filter((r) => !S.flSec || (sectorOf[r.sym] || []).includes(S.flSec)) : []);
+const obRank = (r) => (!r.ob ? 99 : r.ob.status === 'in' ? 0 : r.ob.status === 'near' ? 1 + r.ob.dist : 5 + r.ob.dist);
+const FL_SORT = {
+  move: (a, b) => Math.abs(b.pct) - Math.abs(a.pct),
+  score: (a, b) => b.score - a.score || Math.abs(b.pct) - Math.abs(a.pct),
+  block: (a, b) => obRank(a) - obRank(b) || b.score - a.score,
+};
+const SIG = [['vwap', 'VWAP'], ['poc', 'Busiest price'], ['buy', 'Share bought'], ['oi', 'Futures OI'], ['book', 'Bids vs offers']];
+function sigState(r, k) { const g = r.sig[k]; return !g ? 'na' : !r.dir || !g.vote ? 'mid' : g.vote === r.dir ? 'ok' : 'no'; }
+function pickFlow(sym, scroll) {
+  S.flSym = sym; S.fan.sel = sym; S.fan.draw();
+  $$('#fl-bull .ft, #fl-bear .ft').forEach((t) => t.classList.toggle('on', t.dataset.fl === sym));
+  renderInspector();
+  if (scroll) { const el = $('#fl-insp'), r = el.getBoundingClientRect(); if (r.top < 60 || r.top > innerHeight * 0.6) el.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' }); }
+}
+
+function renderFlow() {
+  const f = S.flow;
+  if (!f) return;
+  const all = flowRows(), up = all.filter((r) => r.dir > 0), dn = all.filter((r) => r.dir < 0);
+  const today = f.dk === A.istDateKey(Date.now()) || simulated(), where = S.flSec ? ` in ${S.flSec}` : '';
+  $('#fl-title').textContent = !f.covered ? 'Loading order flow…'
+    : `${up.length > dn.length * 1.3 ? 'Buyers lead' : dn.length > up.length * 1.3 ? 'Sellers lead' : 'Evenly split'}: ${up.length} F&O stocks up, ${dn.length} down${where}`;
+  const n = { long: 0, short: 0, cover: 0, unwind: 0 }, hasOi = all.some((r) => r.sig.oi);
+  for (const r of all) if (r.buildup) n[r.buildup.key]++;
+  const inZ = all.filter((r) => r.ob && r.ob.status === 'in').length, near = all.filter((r) => r.ob && r.ob.status === 'near').length;
+  $('#fl-figs').innerHTML = [
+    fig('Up : down', `${up.length} : ${dn.length}`, `${all.length} F&O stocks${where}`, cls(up.length - dn.length)),
+    fig('Futures build-up', hasOi ? `${n.long} long · ${n.short} short` : '–', hasOi ? `${n.cover} covering · ${n.unwind} unwinding` : f.src === 'yahoo' ? 'needs Upstox' : 'loading OI'),
+    fig('Order blocks', `${inZ} inside one`, `${near} within ${A.OB_RULES.near}%`),
+    fig('Data', srcName(f.src) + (f.feed === 'stream' ? ', ticks' : ''), f.covered < f.total ? `loading ${f.covered} of ${f.total}` : `${f.total} stocks · ${fTS.format(f.at)} IST`),
+  ].join('');
+  // sector filter: the select lists every industry sector with F&O members
+  const secs = new Map();
+  for (const r of S.flow.reads) { if (!r.sector) continue; const x = secs.get(r.sector) || { n: 0, up: 0, dn: 0, sum: 0 }; x.n++; x.sum += r.pct; if (r.dir > 0) x.up++; if (r.dir < 0) x.dn++; secs.set(r.sector, x); }
+  const secRows = [...secs.entries()].map(([name, x]) => ({ name, ...x, avg: x.sum / x.n })).sort((a, b) => b.avg - a.avg);
+  const sel = $('#fl-sec'), opts = ['', ...secRows.map((x) => x.name).sort()];
+  if (sel.dataset.opts !== opts.join('|')) { sel.innerHTML = opts.map((o) => `<option value="${esc(o)}">${o ? esc(o) : 'All sectors'}</option>`).join(''); sel.dataset.opts = opts.join('|'); }
+  sel.value = S.flSec;
+  $('#fl-secs').innerHTML = secRows.map((x) => `<button class="fs${x.name === S.flSec ? ' on' : ''}" data-flsec="${esc(x.name)}" aria-pressed="${x.name === S.flSec}">
+      <span class="fs-n">${esc(x.name)}</span><span class="abar mini" aria-hidden="true"><i style="flex:${x.up}"></i><i style="flex:${x.n - x.up - x.dn}" class="fl"></i><i style="flex:${x.dn}"></i></span>
+      <span class="num ${cls(x.avg)}">${esc(P(x.avg))}</span></button>`).join('');
+  // fan
+  const side = S.flSide, fanRows = all.filter((r) => side === 'all' || (side === 'bull' ? r.dir > 0 : r.dir < 0));
+  const x0 = all.length ? all[0].day[0][0] : Date.now(), live = !simulated();
+  const series = fanRows.map((r) => {
+    const d = r.day, pts = [[d[0][0], (d[0][1] / r.ref - 1) * 100]];
+    d.forEach((b, i) => { const end = i === d.length - 1 && live && today ? Math.min(b[0] + M5, Math.max(b[0] + 60000, Date.now())) : b[0] + M5; pts.push([end, i === d.length - 1 ? r.pct : (b[4] / r.ref - 1) * 100]); });
+    return { sym: r.sym, pts };
+  });
+  $('#fl-fan-n').textContent = `${fanRows.length} stocks${today ? '' : `, session of ${fD.format(x0)}`}`;
+  if (!S.flSym || !S.flow.map.has(S.flSym)) S.flSym = '';
+  // tiles: strongest first by the chosen sort, 20 a side unless expanded
+  const sort = FL_SORT[S.flSort] || FL_SORT.move;
+  for (const [key, rows, label] of [['bull', up, 'Bullish'], ['bear', dn, 'Bearish']]) {
+    const panel = $(`#fl-${key}`).closest('.panel'), shown = side === 'all' || side === key;
+    panel.hidden = !shown;
+    if (!shown) continue;
+    const list = [...rows].sort(sort), cap = S.flMore[key] ? list.length : 20;
+    $(`#fl-${key}-h`).textContent = `${label} (${rows.length})`;
+    $(`#fl-${key}-n`).textContent = { move: 'Biggest moves first', score: 'Highest flow score first', block: 'Nearest an order block first' }[S.flSort];
+    $(`#fl-${key}`).innerHTML = list.length ? list.slice(0, cap).map(flTile).join('') + (list.length > cap ? `<button class="btn ft-more" data-flmore="${key}">Show all ${list.length}</button>` : '')
+      : `<p class="empty">${f.covered ? `No F&O stock is ${key === 'bull' ? 'up' : 'down'} today${where}.` : 'Loading…'}</p>`;
+  }
+  if (!S.flSym) { const first = [...(side === 'bear' ? dn : up.length ? up : dn)].sort(sort)[0]; S.flSym = first ? first.sym : ''; }
+  S.fan.set({ series, x0, x1: x0 + (A.SESSION_CLOSE - A.SESSION_OPEN) * 60000, sel: S.flSym });
+  $$('#fl-bull .ft, #fl-bear .ft').forEach((t) => t.classList.toggle('on', t.dataset.fl === S.flSym));
+  renderInspector();
+}
+
+// Volume at price as a small SVG: bought (green) then sold (red) per row, value area bright, the busiest row outlined,
+// VWAP dashed, the order block boxed and the last price marked on the right. labels: price notes in a right gutter.
+function profileSVG(r, { w = 200, h = 92, labels = false } = {}) {
+  const p = r.prof;
+  if (!p) return `<div class="ft-p none note" style="height:${h}px">No volume yet</div>`;
+  let lo = p.lo, hi = p.hi;
+  const take = (v) => { if (Number.isFinite(v)) { lo = Math.min(lo, v); hi = Math.max(hi, v); } };
+  const ob = r.ob && r.ob.status !== 'away' ? r.ob : null;
+  take(r.price); take(r.vwap); if (ob) { take(ob.top); take(ob.bot); }
+  const gut = labels ? 92 : 0, pw = w - gut - 9, y = (v) => 3 + ((hi - v) / (hi - lo || 1)) * (h - 6);
+  const max = Math.max(...p.rows.map((x) => x.vol)) || 1, out = [];
+  if (ob) out.push(`<rect x="0" y="${y(ob.top).toFixed(1)}" width="${pw}" height="${Math.max(1, y(ob.bot) - y(ob.top)).toFixed(1)}" fill="var(--${ob.dir > 0 ? 'up' : 'down'})" fill-opacity=".13" stroke="var(--${ob.dir > 0 ? 'up' : 'down'})" stroke-opacity=".75" stroke-width="1"/>`);
+  p.rows.forEach((row, i) => {
+    if (!row.vol) return;
+    const y0 = y(row.hi), hh = Math.max(1, y(row.lo) - y0 - (h >= 150 ? 2 : 1)), bw = (row.vol / max) * pw, bb = bw * (row.buy / row.vol);
+    const op = i >= p.vaI[0] && i <= p.vaI[1] ? 1 : 0.42;
+    out.push(`<g opacity="${op}"><rect x="0" y="${y0.toFixed(1)}" width="${bb.toFixed(1)}" height="${hh.toFixed(1)}" fill="var(--up)"/><rect x="${bb.toFixed(1)}" y="${y0.toFixed(1)}" width="${(bw - bb).toFixed(1)}" height="${hh.toFixed(1)}" fill="var(--down)"/></g>`);
+    if (i === p.pocI) out.push(`<rect x=".5" y="${(y0 - 0.5).toFixed(1)}" width="${Math.max(2, bw - 1).toFixed(1)}" height="${(hh + 1).toFixed(1)}" fill="none" stroke="var(--ink)" stroke-width="1"/>`);
+  });
+  if (Number.isFinite(r.vwap)) out.push(`<line x1="0" x2="${pw}" y1="${y(r.vwap).toFixed(1)}" y2="${y(r.vwap).toFixed(1)}" stroke="var(--s1)" stroke-width="1.5" stroke-dasharray="4 3"/>`);
+  const yp = y(r.price);
+  out.push(`<path d="M${pw + 8} ${(yp - 4).toFixed(1)}L${pw + 2} ${yp.toFixed(1)}L${pw + 8} ${(yp + 4).toFixed(1)}Z" fill="var(--ink)"/>`);
+  if (labels) {
+    const notes = [[r.price, `Now ${F(r.price)}`, 'var(--ink)'], [p.poc, `POC ${F(p.poc)}`, 'var(--muted)'], [r.vwap, `VWAP ${F(r.vwap)}`, 'var(--muted)']]
+      .filter(([v]) => Number.isFinite(v)).map(([v, t, c]) => ({ yy: y(v), t, c })).sort((a, b) => a.yy - b.yy);
+    for (let i = 1; i < notes.length; i++) notes[i].yy = Math.max(notes[i].yy, notes[i - 1].yy + 14);
+    for (const n of notes) out.push(`<text x="${pw + 12}" y="${Math.min(h - 3, n.yy + 4).toFixed(1)}" fill="${n.c}" font-size="11">${esc(n.t)}</text>`);
+  }
+  // Tiles stretch to their width (bars only); the labelled version keeps its shape so the text is not distorted.
+  return labels ? `<svg class="ft-p" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" style="max-width:100%;height:auto" aria-hidden="true">${out.join('')}</svg>`
+    : `<svg class="ft-p" viewBox="0 0 ${w} ${h}" width="100%" height="${h}" preserveAspectRatio="none" aria-hidden="true">${out.join('')}</svg>`;
+}
+function flTile(r) {
+  const b = r.buildup, ob = r.ob, st = SIG.map(([k, n]) => [n, sigState(r, k)]);
+  const tip = `${r.sym}${r.sector ? ' · ' + r.sector : ''}\n${P(r.pct)} at ${inr(r.price)}\n${st.map(([n, s]) => `${s === 'ok' ? '✓' : s === 'no' ? '✗' : '–'} ${n}`).join('\n')}${ob ? `\n${ob.dir > 0 ? 'Bullish' : 'Bearish'} block ${F(ob.bot)}–${F(ob.top)}, ${ob.status === 'in' ? 'price inside' : `${ob.dist.toFixed(2)}% away`}` : ''}`;
+  return `<button class="ft ${r.dir > 0 ? 'bull' : 'bear'}${r.sym === S.flSym ? ' on' : ''}" data-fl="${esc(r.sym)}" data-tip="${esc(tip)}">
+    <span class="ft-h"><b>${esc(r.sym)}</b><span class="num ${cls(r.pct)}">${esc(P(r.pct))}</span></span>
+    <span class="ft-m"><span class="num">${esc(inr(r.price))}</span>${b ? `<span class="bu ${b.dir > 0 ? 'up' : 'down'}">${esc(b.label)}</span>` : ''}</span>
+    ${profileSVG(r)}
+    <span class="ft-f"><span class="dots" aria-label="${r.agree} of ${r.avail} signals agree">${st.map(([, s2]) => `<i class="${s2}"></i>`).join('')}</span><span class="note">score <b class="num">${r.score}</b></span>${ob && ob.status !== 'away' ? `<span class="obc ${ob.status}">${ob.status === 'in' ? 'In block' : 'Near block'}</span>` : ''}</span>
+  </button>`;
+}
+function renderInspector() {
+  const el = $('#fl-insp'), r = S.flow && S.flow.map.get(S.flSym);
+  if (!r) { el.hidden = true; return; }
+  el.hidden = false;
+  if (!$('#fl-chart')) {
+    el.innerHTML = `<div class="ph" id="fl-i-h"></div><div class="insp"><div class="insp-c chart" id="fl-chart"></div><div class="insp-p" id="fl-i-p"></div><div class="insp-k" id="fl-i-k"></div></div>`;
+    S.flChart = new CandleChart($('#fl-chart'), { label: 'Selected stock, 5-minute candles with order blocks' });
+  }
+  const call = r.dir >= 0, sideW = r.dir > 0 ? 'bullish' : r.dir < 0 ? 'bearish' : '';
+  $('#fl-i-h').innerHTML = `<h2>${esc(r.sym)} <span class="num ${cls(r.pct)}">${esc(P(r.pct))}</span></h2><span class="note">${esc(r.sector)} · ${esc(inr(r.price))}${r.buildup ? ' · ' + esc(r.buildup.label) : ''}</span>
+    <span class="insp-b">${fnoList().has(r.sym) ? `<button class="btn" data-flchain="${esc(r.sym)}">Option chain</button>` : ''}<button class="btn" data-fldaily="${esc(r.sym)}">Daily chart</button></span>`;
+  // chart: both sessions, VWAP, the unbroken blocks nearest the price and the busiest price
+  const c = r.raw.c, vw = A.vwap(c), live = r.blocks.filter((b) => !b.broken).sort((a, b) => Math.abs((a.top + a.bot) / 2 - r.price) - Math.abs((b.top + b.bot) / 2 - r.price)).slice(0, 3);
+  S.flChart.set({
+    candles: c, lines: [{ values: vw.map((v, i) => (A.istDateKey(c[i][0]) === A.istDateKey(c[c.length - 1][0]) ? v : NaN)), color: 'var(--s1)', label: 'VWAP', width: 1.5 }],
+    zones: live.map((b) => ({ from: b.i, top: b.top, bot: b.bot, color: b.dir > 0 ? 'var(--up)' : 'var(--down)', label: `${b.dir > 0 ? 'Bullish' : 'Bearish'} block${b.tests ? `, tested ${b.tests}×` : ''}` })),
+    levels: r.prof ? [{ price: r.prof.poc, color: 'var(--muted)', label: 'Busiest price today' }] : [],
+  });
+  $('#fl-i-p').innerHTML = `<div class="fig-k">Volume at price today</div>${profileSVG(r, { w: 300, h: 260, labels: true })}<div class="note">${r.prof ? `${Math.round(r.prof.buyPct)}% bought, estimated from candles` : ''}</div>`;
+  const s = r.sig, ok = (k) => sigState(r, k), above = (k) => (s[k].vote > 0 ? 'Above' : s[k].vote < 0 ? 'Below' : 'At');
+  const checks = [
+    s.vwap ? [ok('vwap'), `${above('vwap')} VWAP`, inr(s.vwap.value)] : ['na', 'VWAP', 'no volume yet'],
+    s.poc ? [ok('poc'), `${above('poc')} the busiest price`, inr(s.poc.value)] : ['na', 'Busiest price', 'no volume yet'],
+    s.buy ? [ok('buy'), `${Math.round(s.buy.value)}% bought (estimate)`, `needs ${call ? '≥' + A.FLOW_RULES.buyLean : '≤' + (100 - A.FLOW_RULES.buyLean)}%`] : ['na', 'Share bought', 'no volume yet'],
+    s.oi ? [ok('oi'), r.buildup ? r.buildup.label : 'Futures OI flat', `OI ${P(s.oi.value)}`] : ['na', 'Futures build-up', S.flow.src === 'upstox' ? 'loading' : 'needs Upstox'],
+    s.book ? [ok('book'), s.book.value >= 1 ? `Bids ${s.book.value.toFixed(2)}× offers` : `Offers ${(1 / s.book.value).toFixed(2)}× bids`, 'waiting to trade'] : ['na', 'Bids vs offers', S.flow.src === 'upstox' ? 'loading' : 'needs Upstox'],
+  ];
+  const ob = r.ob, obLine = !r.dir ? '' : ob ? (ob.status === 'in' ? `Inside a ${sideW} block ${F(ob.bot)}–${F(ob.top)}` : `${ob.dist.toFixed(2)}% from a ${sideW} block ${F(ob.bot)}–${F(ob.top)}`) + (ob.tests ? `, tested ${ob.tests}×` : ', not yet tested') : `No unbroken ${sideW} block`;
+  const tk = r.raw.tick, tkLine = tk && tk.buy + tk.sell > 0 ? `<p class="note">Live ticks since ${fT.format(tk.since)}: ${Math.round((tk.buy / (tk.buy + tk.sell)) * 100)}% of volume on upticks.</p>` : '';
+  $('#fl-i-k').innerHTML = `<div class="pk-sch"><span>Flow score <b>${r.score}</b> / 100</span><span class="note">${r.agree} of ${r.avail} signals agree${sideW ? ` with the ${sideW} move` : ''}</span></div>
+    <div class="flsb" aria-hidden="true"><i style="width:${r.score}%;background:var(--${r.dir < 0 ? 'down' : 'up'})"></i></div>
+    <ul class="ck">${checks.map(([st, l, d]) => `<li class="${st === 'mid' ? 'na' : st}"><span>${esc(l)}</span><span class="d num">${esc(d)}</span></li>`).join('')}
+    ${obLine ? `<li class="${ob && ob.status !== 'away' ? 'ok' : 'na'}"><span>${esc(obLine)}</span></li>` : ''}</ul>${tkLine}`;
 }
 
 // ---------------- swing ----------------

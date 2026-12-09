@@ -30,11 +30,12 @@ export function fakeUpstox({ stream = false } = {}) {
     { segment: 'NSE_EQ', instrument_type: 'EQ', trading_symbol: 'AAA', instrument_key: 'NSE_EQ|INE000A00001' },
     { segment: 'NSE_EQ', instrument_type: 'EQ', trading_symbol: 'BBB', instrument_key: 'NSE_EQ|INE000B00002' },
     { segment: 'NSE_FO', instrument_type: 'CE', trading_symbol: 'AAA 100 CE', instrument_key: 'NSE_FO|1' },
-    { segment: 'NSE_FO', instrument_type: 'FUT', trading_symbol: 'AAA FUT 29 DEC 26', instrument_key: 'NSE_FO|2', underlying_key: 'NSE_EQ|INE000A00001', underlying_type: 'EQUITY', underlying_symbol: 'AAA' },
+    { segment: 'NSE_FO', instrument_type: 'FUT', trading_symbol: 'AAA FUT 29 DEC 26', instrument_key: 'NSE_FO|2', underlying_key: 'NSE_EQ|INE000A00001', underlying_type: 'EQUITY', underlying_symbol: 'AAA', expiry: now + 20 * DAY },
     { segment: 'NSE_FO', instrument_type: 'FUT', trading_symbol: 'NIFTY FUT 29 DEC 26', instrument_key: 'NSE_FO|3', underlying_key: 'NSE_INDEX|Nifty 50', underlying_type: 'INDEX', underlying_symbol: 'NIFTY' },
   ]));
   const srv = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://x'), p = decodeURIComponent(url.pathname);
+    srv.paths.push(url.pathname);
     const json = (s, o) => { res.writeHead(s, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
     if (p === '/fo_mktlots.csv') { res.writeHead(200, { 'Content-Type': 'text/csv' }); return res.end(FNO_CSV); }
     if (p === '/NSE.json.gz') { res.writeHead(200, { 'Content-Type': 'application/gzip' }); return res.end(instruments); }
@@ -52,14 +53,16 @@ export function fakeUpstox({ stream = false } = {}) {
     if ((m = p.match(/^\/v3\/historical-candle\/(.+)\/minutes\/(\d+)\/([\d-]+)\/([\d-]+)$/))) return json(200, { status: 'success', data: { candles: [[iso(now - DAY), 99, 100, 98, 99.5, 10, 0]] } });
     if ((m = p.match(/^\/v3\/historical-candle\/(.+)\/days\/1\/([\d-]+)\/([\d-]+)$/))) {
       const base = m[1].startsWith('NSE_INDEX') ? 26000 : 100;
-      return json(200, { status: 'success', data: { candles: Array.from({ length: 60 }, (_, i) => { const c = base * (1 + i / 1000); return [iso(now - (i + 1) * DAY), c, c * 1.01, c * 0.99, c, 1000 + i, 0]; }) } });
+      const oi = m[1].startsWith('NSE_FO') ? 5000 : 0; // futures carry open interest
+      return json(200, { status: 'success', data: { candles: Array.from({ length: 60 }, (_, i) => { const c = base * (1 + i / 1000); return [iso(now - (i + 1) * DAY), c, c * 1.01, c * 0.99, c, 1000 + i, oi]; }) } });
     }
     if (p === '/v3/market-quote/quotes') {
       calls++;
       const data = {};
       for (const k of url.searchParams.get('instrument_key').split(',')) {
         const idx = k.startsWith('NSE_INDEX'), ltp = idx ? 26100 : 110 + calls;
-        data[k.replace('|', ':')] = { instrument_token: k, last_price: ltp, ohlc: { open: ltp - 1, high: ltp + 1, low: ltp - 2, close: ltp }, volume: idx ? 0 : 4321, net_change: 2, last_trade_time: String(Date.now()) };
+        data[k.replace('|', ':')] = { instrument_token: k, last_price: ltp, ohlc: { open: ltp - 1, high: ltp + 1, low: ltp - 2, close: ltp }, volume: idx ? 0 : 4321, net_change: 2, last_trade_time: String(Date.now()),
+          oi: k.startsWith('NSE_FO') ? 5500 : 0, total_buy_quantity: idx ? 0 : 9000, total_sell_quantity: idx ? 0 : 6000, average_price: idx ? 0 : ltp - 0.5 };
       }
       return json(200, { status: 'success', data });
     }
@@ -84,6 +87,7 @@ export function fakeUpstox({ stream = false } = {}) {
     }
     json(404, { status: 'error', errors: [{ message: 'no route ' + p }] });
   });
+  srv.paths = [];
   // A minimal WebSocket endpoint: record the subscription, then push protobuf ticks for every subscribed key.
   srv.subs = [];
   srv.on('upgrade', (req, sock) => {
