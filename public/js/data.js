@@ -83,3 +83,71 @@ export async function getServerAlerts(since = 0) {
   if (!state.live) return [];
   try { return (await api(`api/alerts?since=${since}`)).alerts || []; } catch { return []; }
 }
+
+// ---------- F&O desk ----------
+// Each returns the server's answer when it is running, else simulated data (marked source: 'demo'). A failed live
+// request returns {unavailable: true, reason}.
+async function liveOr(path, demoFn) {
+  if (!state.live) return demoFn();
+  try { return await api(path); } catch (e) { return { unavailable: true, reason: e.message }; }
+}
+async function send(path, method, body) {
+  const r = await fetch(path, { method, headers: { 'Content-Type': 'application/json', 'X-Market-Radar': '1' }, body: body ? JSON.stringify(body) : undefined });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || `${path}: HTTP ${r.status}`);
+  return j;
+}
+const q = (o) => Object.entries(o).filter(([, v]) => v != null && v !== '').map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
+export const getStraddle = (sym, expiry, strike) => liveOr(`api/straddle?${q({ symbol: sym, expiry, strike })}`, () => demo.straddle(state.universe, sym, expiry, strike));
+export const getTerm = (sym) => liveOr(`api/term?symbol=${encodeURIComponent(sym)}`, () => demo.term(state.universe, sym));
+export const getVol = (sym) => liveOr(`api/vol?symbol=${encodeURIComponent(sym)}`, () => demo.vol(state.universe, sym));
+export const getOiHistory = (sym) => liveOr(`api/oi-history?symbol=${encodeURIComponent(sym)}`, () => demo.oiHistory(state.universe, sym));
+export const getSweep = () => liveOr('api/sweep', () => demo.sweep(state.universe));
+export const getFutures = () => liveOr('api/futures', () => demo.futures(state.universe));
+export const getParticipants = () => liveOr('api/participants', () => demo.participants());
+export const getPositions = () => liveOr('api/positions', () => demo.positions(state.universe));
+// Exact margin from Upstox for legs with instrument keys; null when that is not possible here.
+export async function getMargin(legs) {
+  if (!state.live || !state.health || !state.health.upstox || !state.health.upstox.connected) return null;
+  try { return await send('api/margin', 'POST', { legs }); } catch (e) { return { error: e.message }; }
+}
+// Risk alerts and the journal live on the server; without it, in this browser only.
+const LOCAL = { risk: 'mr-demo-risk', journal: 'mr-demo-journal' };
+const loadLocal = (k, d) => { try { return JSON.parse(localStorage.getItem(LOCAL[k])) || d; } catch { return d; } };
+const saveLocal = (k, v) => { try { localStorage.setItem(LOCAL[k], JSON.stringify(v)); } catch { /* storage unavailable */ } };
+const newId = () => Math.random().toString(36).slice(2, 10);
+export async function getRiskAlerts() {
+  if (state.live) return api('api/risk-alerts');
+  return { rules: loadLocal('risk', []), connected: false, telegram: false, local: true };
+}
+export async function saveRiskAlert(rule) {
+  if (state.live) return send('api/risk-alerts', 'POST', rule);
+  const list = loadLocal('risk', []);
+  if (rule.id) { const r = list.find((x) => x.id === rule.id); if (r) { Object.assign(r, rule); if (rule.active) r.firedAt = 0; } }
+  else list.push({ id: newId(), kind: rule.kind, value: +rule.value, sym: String(rule.sym || '').toUpperCase(), note: rule.note || '', active: true, created: Date.now(), firedAt: 0 });
+  saveLocal('risk', list);
+  return list;
+}
+export async function deleteRiskAlert(id) {
+  if (state.live) return send(`api/risk-alerts?id=${encodeURIComponent(id)}`, 'DELETE', {});
+  saveLocal('risk', loadLocal('risk', []).filter((x) => x.id !== id));
+  return { removed: true };
+}
+export async function getJournal() {
+  if (state.live) return { ...(await api('api/journal')), local: false };
+  let trades = loadLocal('journal', null);
+  if (!trades) { trades = demo.sampleJournal(); saveLocal('journal', trades); }
+  return { trades, local: true };
+}
+export async function saveTrades(trades) {
+  if (state.live) return send('api/journal', 'POST', { trades });
+  const list = loadLocal('journal', []);
+  for (const t of trades) { const c = { ...t, id: t.id || newId() }; const i = list.findIndex((x) => x.id === c.id); if (i >= 0) list[i] = c; else list.push(c); }
+  saveLocal('journal', list);
+  return trades;
+}
+export async function deleteTrade(id) {
+  if (state.live) return send(`api/journal?id=${encodeURIComponent(id)}`, 'DELETE', {});
+  saveLocal('journal', loadLocal('journal', []).filter((x) => x.id !== id));
+  return { removed: true };
+}

@@ -168,3 +168,10 @@ test('journal statistics: win rate, profit factor, drawdown and groupings', () =
   assert.deepEqual(s.byHour.map((g) => g.key), ['09:00', '10:00', '13:00', '14:00']);
   assert.equal(s.curve[s.curve.length - 1][1], 6100);
 });
+
+test('short rupee labels keep the zeros of whole crores', async () => {
+  const { short } = await import('../public/js/charts.js');
+  const cases = [[2e9, '₹200Cr'], [1.5e9, '₹150Cr'], [1e9, '₹100Cr'], [5e8, '₹50Cr'], [1.5e7, '₹1.5Cr'], [1e7, '₹1Cr'], [5e6, '₹50L'], [1e6, '₹10L'], [1.25e5, '₹1.25L'], [2e4, '₹20K'], [1500, '₹1.5K'], [0, '₹0'], [-2.5e9, '−₹250Cr']];
+  for (const [v, want] of cases) assert.equal(short(v), want, String(v));
+  assert.equal(short(3e7, false), '3Cr');
+});

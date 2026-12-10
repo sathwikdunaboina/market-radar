@@ -398,3 +398,253 @@ function valueAt(pts, t) {
   const [t0, v0] = pts[a], [t1, v1] = pts[b];
   return v0 + ((v1 - v0) * (t - t0)) / (t1 - t0 || 1);
 }
+
+// Short money and quantity labels: ₹12.4K, ₹3.2L, ₹1.1Cr (and the same without ₹).
+export function short(x, rupee = true) {
+  if (!Number.isFinite(x)) return '–';
+  const a = Math.abs(x), s = x < 0 ? '−' : '', r = rupee ? '₹' : '';
+  // Drop trailing zeros after the decimal point only: 1.50 -> 1.5, 2.00 -> 2, but 150 stays 150.
+  const t = (v, d) => { const f = v.toFixed(d); return f.includes('.') ? f.replace(/\.?0+$/, '') : f; };
+  const n = a >= 1e7 ? t(a / 1e7, a >= 1e9 ? 0 : 2) + 'Cr' : a >= 1e5 ? t(a / 1e5, a >= 1e6 ? 1 : 2) + 'L'
+    : a >= 1e3 ? t(a / 1e3, a >= 1e4 ? 0 : 1) + 'K' : a >= 10 ? a.toFixed(0) : t(a, a >= 1 ? 1 : 2) || '0';
+  return s + r + n;
+}
+const fDate = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short' });
+function canvasIn(el, label) {
+  const cv = document.createElement('canvas');
+  cv.setAttribute('role', 'img'); cv.setAttribute('aria-label', label);
+  el.appendChild(cv);
+  return cv;
+}
+function fit(cv, el) {
+  const W = el.clientWidth, H = el.clientHeight, dpr = window.devicePixelRatio || 1, ctx = cv.getContext('2d');
+  if (!W || !H) return null;
+  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
+  ctx.font = '12px Inter, system-ui, sans-serif';
+  return { W, H, ctx };
+}
+const themeCols = () => ({ up: cssVar('--up'), down: cssVar('--down'), grid: cssVar('--grid'), axis: cssVar('--axis'), ink: cssVar('--ink'), muted: cssVar('--muted'), panel: cssVar('--panel'), accent: cssVar('--accent'), line: cssVar('--line') });
+
+// A few series on one value axis, along time (IST), calendar dates or plain numbers. Each series: {name, pts: [[x, y]],
+// color, width, dash, dots}. hlines/vlines: reference lines [{y | x, label, color}]. Hovering draws a guide and calls
+// onHover({x, rows: [{name, y, color}]}, event), or onHover(null) on leaving.
+export class LineChart {
+  constructor(el, { label = 'Line chart', x = 'time', xFmt = null, yFmt = (v) => fmt(v), onHover = () => {}, ends = true } = {}) {
+    Object.assign(this, { el, xType: x, xFmt, yFmt, onHover, ends });
+    this.cv = canvasIn(el, label);
+    this.series = []; this.hlines = []; this.vlines = []; this.hx = null; this.raf = 0;
+    new ResizeObserver(() => this.draw()).observe(el);
+    this.cv.addEventListener('pointermove', (e) => { const r = this.cv.getBoundingClientRect(); this.hx = e.clientX - r.left; this.schedule(); this.hover(e); });
+    this.cv.addEventListener('pointerleave', () => { this.hx = null; this.schedule(); this.onHover(null); });
+  }
+  schedule() { if (!this.raf) this.raf = requestAnimationFrame(() => { this.raf = 0; this.draw(); }); }
+  set({ series = [], hlines = [], vlines = [], zero = false, yMin = null, yMax = null, empty = 'Waiting for data…' }) {
+    Object.assign(this, { series: series.filter((s) => s.pts && s.pts.length), hlines, vlines, zero, yMin, yMax, empty });
+    this.draw();
+  }
+  fmtX(v) {
+    if (this.xFmt) return this.xFmt(v);
+    return this.xType === 'time' ? fTime.format(v) : this.xType === 'date' ? fDate.format(v) : fmt(v, 0);
+  }
+  at(s, xv) { // the point of series s nearest x
+    let best = null;
+    for (const p of s.pts) if (!best || Math.abs(p[0] - xv) < Math.abs(best[0] - xv)) best = p;
+    return best;
+  }
+  hover(e) {
+    const g = this.g;
+    if (!g || this.hx == null || this.hx < g.padL || this.hx > g.padL + g.w) { this.onHover(null); return; }
+    const xv = g.x0 + ((this.hx - g.padL) / g.w) * (g.x1 - g.x0), ref = this.series.reduce((a, s) => (s.pts.length > (a ? a.pts.length : 0) ? s : a), null);
+    const p = ref && this.at(ref, xv);
+    if (!p) { this.onHover(null); return; }
+    this.onHover({ x: p[0], label: this.fmtX(p[0]), rows: this.series.map((s) => { const q = this.at(s, p[0]); return { name: s.name, y: q && Math.abs(q[0] - p[0]) <= Math.abs((g.x1 - g.x0) / 40) ? q[1] : null, color: s.color }; }) }, e);
+  }
+  draw() {
+    const f = fit(this.cv, this.el);
+    if (!f) return;
+    const { W, H, ctx } = f, col = themeCols(), S = this.series;
+    if (!S.length) { ctx.fillStyle = col.muted; ctx.textAlign = 'center'; ctx.fillText(this.empty || 'Waiting for data…', W / 2, H / 2); this.g = null; return; }
+    let x0 = Infinity, x1 = -Infinity, lo = Infinity, hi = -Infinity;
+    for (const s of S) for (const [a, b] of s.pts) { if (a < x0) x0 = a; if (a > x1) x1 = a; if (Number.isFinite(b)) { lo = Math.min(lo, b); hi = Math.max(hi, b); } }
+    for (const l of this.hlines) if (Number.isFinite(l.y)) { lo = Math.min(lo, l.y); hi = Math.max(hi, l.y); }
+    if (this.zero) { lo = Math.min(lo, 0); hi = Math.max(hi, 0); }
+    if (this.yMin != null) lo = Math.min(lo, this.yMin);
+    if (this.yMax != null) hi = Math.max(hi, this.yMax);
+    if (x1 === x0) { x0 -= 1; x1 += 1; }
+    const pad = (hi - lo) * 0.08 || Math.abs(hi) * 0.05 || 1; lo -= pad; hi += pad;
+    ctx.font = '12px Inter, system-ui, sans-serif';
+    const ps = niceStep(hi - lo, Math.max(3, Math.floor((H - 40) / 46)));
+    let labW = 0;
+    for (let v = Math.ceil(lo / ps) * ps; v <= hi; v += ps) labW = Math.max(labW, ctx.measureText(this.yFmt(v)).width);
+    const ends = this.ends && W >= 420, padL = Math.ceil(labW) + 12, padR = ends ? Math.min(120, 28 + Math.max(...S.map((s) => ctx.measureText(s.name).width))) : 14, padT = 12, padB = 24;
+    const w = W - padL - padR, h = H - padT - padB;
+    const x = (v) => padL + ((v - x0) / (x1 - x0)) * w, y = (v) => padT + ((hi - v) / (hi - lo)) * h;
+    this.g = { padL, w, x0, x1 };
+    ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+    for (let v = Math.ceil(lo / ps) * ps; v <= hi; v += ps) {
+      const yy = Math.round(y(v)) + 0.5;
+      ctx.strokeStyle = Math.abs(v) < ps / 2 && lo < 0 ? col.axis : col.grid; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(padL, yy); ctx.lineTo(padL + w, yy); ctx.stroke();
+      ctx.fillStyle = col.muted; ctx.fillText(this.yFmt(Math.abs(v) < ps / 1e6 ? 0 : v), padL - 6, yy);
+    }
+    // x labels at least 80px apart
+    ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+    const n = Math.max(2, Math.floor(w / 80));
+    let ticks = [];
+    if (this.xType === 'time') { const st = [5, 15, 30, 60, 120, 240].map((m) => m * 60000).find((s) => (x1 - x0) / s <= n) || 480 * 60000; for (let t = Math.ceil((x0 + 1800000) / st) * st - 1800000; t <= x1; t += st) ticks.push(t); }
+    else if (this.xType === 'date') { const st = [1, 2, 5, 7, 14, 30, 61, 91].map((d) => d * 86400000).find((s) => (x1 - x0) / s <= n) || 182 * 86400000; for (let t = x0; t <= x1 + 1; t += st) ticks.push(t); }
+    else { const st = niceStep(x1 - x0, n); for (let v = Math.ceil(x0 / st) * st; v <= x1; v += st) ticks.push(v); }
+    for (const t of ticks) {
+      const xx = Math.round(x(t)) + 0.5;
+      if (xx < padL + 14 || xx > padL + w - 14) continue;
+      ctx.strokeStyle = col.grid; ctx.beginPath(); ctx.moveTo(xx, padT); ctx.lineTo(xx, padT + h); ctx.stroke();
+      ctx.fillStyle = col.muted; ctx.fillText(this.fmtX(t), xx, H - 6);
+    }
+    // reference lines
+    ctx.setLineDash([4, 4]); ctx.lineWidth = 1;
+    for (const l of this.hlines) {
+      if (!Number.isFinite(l.y)) continue;
+      const yy = Math.round(y(l.y)) + 0.5;
+      ctx.strokeStyle = paint(l.color || 'var(--axis)'); ctx.beginPath(); ctx.moveTo(padL, yy); ctx.lineTo(padL + w, yy); ctx.stroke();
+      if (l.label) { ctx.setLineDash([]); ctx.fillStyle = col.muted; ctx.textAlign = 'left'; ctx.textBaseline = 'bottom'; ctx.fillText(l.label, padL + 4, yy - 3); ctx.setLineDash([4, 4]); }
+    }
+    for (const l of this.vlines) {
+      if (!Number.isFinite(l.x) || l.x < x0 || l.x > x1) continue;
+      const xx = Math.round(x(l.x)) + 0.5;
+      ctx.strokeStyle = paint(l.color || 'var(--axis)'); ctx.beginPath(); ctx.moveTo(xx, padT); ctx.lineTo(xx, padT + h); ctx.stroke();
+      if (l.label) { ctx.setLineDash([]); ctx.fillStyle = col.muted; ctx.textAlign = xx > padL + w - 60 ? 'right' : 'left'; ctx.textBaseline = 'top'; ctx.fillText(l.label, xx + (xx > padL + w - 60 ? -4 : 4), padT + 2); ctx.setLineDash([4, 4]); }
+    }
+    ctx.setLineDash([]);
+    // series
+    ctx.save(); ctx.beginPath(); ctx.rect(padL, padT - 4, w, h + 8); ctx.clip();
+    ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    for (const s of S) {
+      const c = paint(s.color || 'var(--s1)');
+      ctx.strokeStyle = c; ctx.lineWidth = s.width || 2; ctx.setLineDash(s.dash || []);
+      ctx.beginPath();
+      let pen = false;
+      for (const [a, b] of s.pts) { if (!Number.isFinite(b)) { pen = false; continue; } if (pen) ctx.lineTo(x(a), y(b)); else { ctx.moveTo(x(a), y(b)); pen = true; } }
+      ctx.stroke(); ctx.setLineDash([]);
+      if (s.dots || s.pts.length === 1) for (const [a, b] of s.pts) if (Number.isFinite(b)) { ctx.fillStyle = col.panel; ctx.beginPath(); ctx.arc(x(a), y(b), 4, 0, 7); ctx.fill(); ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x(a), y(b), 4, 0, 7); ctx.stroke(); }
+    }
+    ctx.restore();
+    // end labels
+    if (ends) {
+      const labels = S.map((s) => { const last = [...s.pts].reverse().find((p) => Number.isFinite(p[1])); return last && { s, yy: y(last[1]) }; }).filter(Boolean).sort((a, b) => a.yy - b.yy);
+      for (let i = 1; i < labels.length; i++) labels[i].yy = Math.max(labels[i].yy, labels[i - 1].yy + 14);
+      ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.font = '500 11px Inter, system-ui, sans-serif';
+      for (const l of labels) { ctx.fillStyle = paint(l.s.color || 'var(--s1)'); ctx.fillRect(padL + w + 6, l.yy - 1, 8, 2); ctx.fillStyle = col.muted; ctx.fillText(l.s.name, padL + w + 18, l.yy); }
+      ctx.font = '12px Inter, system-ui, sans-serif';
+    }
+    // hover guide
+    if (this.hx != null && this.hx >= padL && this.hx <= padL + w) {
+      const xv = x0 + ((this.hx - padL) / w) * (x1 - x0), ref = S.reduce((a, s) => (s.pts.length > a.pts.length ? s : a), S[0]), p = this.at(ref, xv), xx = Math.round(x(p[0])) + 0.5;
+      ctx.strokeStyle = col.axis; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(xx, padT); ctx.lineTo(xx, padT + h); ctx.stroke();
+      for (const s of S) { const q = this.at(s, p[0]); if (!q || !Number.isFinite(q[1]) || Math.abs(q[0] - p[0]) > Math.abs((x1 - x0) / 40)) continue; ctx.fillStyle = paint(s.color || 'var(--s1)'); ctx.beginPath(); ctx.arc(x(q[0]), y(q[1]), 4, 0, 7); ctx.fill(); ctx.strokeStyle = col.panel; ctx.lineWidth = 2; ctx.stroke(); }
+    }
+  }
+}
+
+// Strategy payoff: P&L across underlying prices at the first expiry (solid, shaded green above zero and red below)
+// and on a chosen date (dashed), with spot, breakevens and the ±1 standard-deviation range marked.
+export class PayoffChart {
+  constructor(el, { label = 'Strategy payoff chart', onHover = () => {} } = {}) {
+    Object.assign(this, { el, onHover });
+    this.cv = canvasIn(el, label);
+    this.d = null; this.hx = null; this.raf = 0;
+    new ResizeObserver(() => this.draw()).observe(el);
+    this.cv.addEventListener('pointermove', (e) => { const r = this.cv.getBoundingClientRect(); this.hx = e.clientX - r.left; this.schedule(); this.hover(e); });
+    this.cv.addEventListener('pointerleave', () => { this.hx = null; this.schedule(); this.onHover(null); });
+  }
+  schedule() { if (!this.raf) this.raf = requestAnimationFrame(() => { this.raf = 0; this.draw(); }); }
+  set(d) { this.d = d; this.draw(); }
+  hover(e) {
+    const g = this.g, d = this.d;
+    if (!g || !d || this.hx == null || this.hx < g.padL || this.hx > g.padL + g.w) { this.onHover(null); return; }
+    const i = Math.max(0, Math.min(d.xs.length - 1, Math.round(((this.hx - g.padL) / g.w) * (d.xs.length - 1))));
+    this.onHover({ price: d.xs[i], exp: d.atExp[i], at: d.atT[i], spot: d.spot }, e);
+  }
+  draw() {
+    const f = fit(this.cv, this.el);
+    if (!f) return;
+    const { W, H, ctx } = f, col = themeCols(), d = this.d;
+    if (!d || !d.xs || !d.xs.length) { ctx.fillStyle = col.muted; ctx.textAlign = 'center'; ctx.fillText((d && d.empty) || 'Add a leg to see the payoff.', W / 2, H / 2); this.g = null; return; }
+    const { xs, atExp, atT } = d, n = xs.length;
+    let lo = Math.min(0, ...atExp, ...atT), hi = Math.max(0, ...atExp, ...atT);
+    const pad = (hi - lo) * 0.1 || 100; lo -= pad; hi += pad;
+    const ps = niceStep(hi - lo, Math.max(3, Math.floor((H - 50) / 46)));
+    let labW = 0;
+    for (let v = Math.ceil(lo / ps) * ps; v <= hi; v += ps) labW = Math.max(labW, ctx.measureText(short(v)).width);
+    const padL = Math.ceil(labW) + 12, padR = 14, padT = 26, padB = 24, w = W - padL - padR, h = H - padT - padB;
+    const x0 = xs[0], x1 = xs[n - 1], x = (v) => padL + ((v - x0) / (x1 - x0)) * w, y = (v) => padT + ((hi - v) / (hi - lo)) * h, y0 = y(0);
+    this.g = { padL, w };
+    // ±1 SD band
+    if (d.band && d.band.hi > x0 && d.band.lo < x1) {
+      const a = x(Math.max(x0, d.band.lo)), b = x(Math.min(x1, d.band.hi));
+      ctx.fillStyle = col.accent; ctx.globalAlpha = 0.07; ctx.fillRect(a, padT, b - a, h); ctx.globalAlpha = 1;
+    }
+    // grid
+    ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+    for (let v = Math.ceil(lo / ps) * ps; v <= hi; v += ps) {
+      const yy = Math.round(y(v)) + 0.5;
+      ctx.strokeStyle = Math.abs(v) < ps / 2 ? col.axis : col.grid; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(padL, yy); ctx.lineTo(padL + w, yy); ctx.stroke();
+      ctx.fillStyle = col.muted; ctx.fillText(Math.abs(v) < ps / 2 ? '0' : short(v), padL - 6, yy);
+    }
+    ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+    const xs2 = niceStep(x1 - x0, Math.max(2, Math.floor(w / 90)));
+    for (let v = Math.ceil(x0 / xs2) * xs2; v <= x1; v += xs2) {
+      const xx = Math.round(x(v)) + 0.5;
+      if (xx < padL + 20 || xx > padL + w - 20) continue;
+      ctx.strokeStyle = col.grid; ctx.beginPath(); ctx.moveTo(xx, padT); ctx.lineTo(xx, padT + h); ctx.stroke();
+      ctx.fillStyle = col.muted; ctx.fillText(fmt(v, 0), xx, H - 6);
+    }
+    // profit and loss areas under the expiry line
+    ctx.save(); ctx.beginPath(); ctx.rect(padL, padT, w, h); ctx.clip();
+    for (const [sign, c] of [[1, col.up], [-1, col.down]]) {
+      ctx.beginPath(); ctx.moveTo(x(xs[0]), y0);
+      for (let i = 0; i < n; i++) ctx.lineTo(x(xs[i]), y(sign > 0 ? Math.max(0, atExp[i]) : Math.min(0, atExp[i])));
+      ctx.lineTo(x(xs[n - 1]), y0); ctx.closePath(); ctx.fillStyle = c; ctx.globalAlpha = 0.16; ctx.fill(); ctx.globalAlpha = 1;
+    }
+    const line = (vals, c, dash, width) => { ctx.strokeStyle = c; ctx.lineWidth = width; ctx.setLineDash(dash); ctx.beginPath(); vals.forEach((v, i) => (i ? ctx.lineTo(x(xs[i]), y(v)) : ctx.moveTo(x(xs[i]), y(v)))); ctx.stroke(); ctx.setLineDash([]); };
+    ctx.lineJoin = 'round';
+    line(atT, paint('var(--s2)'), [6, 4], 2);
+    line(atExp, paint('var(--s1)'), [], 2.25);
+    ctx.restore();
+    // spot and breakevens
+    const placed = [];
+    const vline = (v, text, c) => {
+      if (!(v > x0 && v < x1)) return;
+      const xx = Math.round(x(v)) + 0.5;
+      ctx.strokeStyle = c; ctx.setLineDash([3, 3]); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(xx, padT); ctx.lineTo(xx, padT + h); ctx.stroke(); ctx.setLineDash([]);
+      ctx.font = '600 11px Inter, system-ui, sans-serif';
+      const tw = ctx.measureText(text).width + 8, lx = Math.max(padL + 2, Math.min(padL + w - tw, xx - tw / 2));
+      let row = 0;
+      while (placed.some((p) => p.row === row && lx < p.r + 4 && lx + tw > p.l - 4)) row++;
+      placed.push({ l: lx, r: lx + tw, row });
+      const ly = padT + h - 17 - row * 17;
+      ctx.fillStyle = col.panel; ctx.fillRect(lx, ly, tw, 15);
+      ctx.fillStyle = c; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillText(text, lx + 4, ly + 7.5);
+      ctx.font = '12px Inter, system-ui, sans-serif';
+    };
+    vline(d.spot, `Spot ${fmt(d.spot, 0)}`, col.accent);
+    for (const b of d.breakevens || []) { vline(b, `BE ${fmt(b, 0)}`, col.muted); ctx.fillStyle = col.ink; ctx.beginPath(); ctx.arc(x(b), y0, 3.5, 0, 7); ctx.fill(); }
+    // hover guide
+    if (this.hx != null && this.hx >= padL && this.hx <= padL + w) {
+      const i = Math.max(0, Math.min(n - 1, Math.round(((this.hx - padL) / w) * (n - 1)))), xx = Math.round(x(xs[i])) + 0.5;
+      ctx.strokeStyle = col.axis; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(xx, padT); ctx.lineTo(xx, padT + h); ctx.stroke();
+      for (const [v, c] of [[atT[i], paint('var(--s2)')], [atExp[i], paint('var(--s1)')]]) { ctx.fillStyle = c; ctx.beginPath(); ctx.arc(xx, y(v), 4.5, 0, 7); ctx.fill(); ctx.strokeStyle = col.panel; ctx.lineWidth = 2; ctx.stroke(); }
+    }
+    // legend
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    let lx = padL + 2;
+    const items = [['At expiry', paint('var(--s1)'), []], [d.tLabel || 'Today', paint('var(--s2)'), [6, 4]]];
+    if (d.band) items.push(['±1σ to expiry', col.accent, null]);
+    for (const [t, c, dash] of items) {
+      if (dash) { ctx.strokeStyle = c; ctx.lineWidth = 2; ctx.setLineDash(dash); ctx.beginPath(); ctx.moveTo(lx, 10); ctx.lineTo(lx + 16, 10); ctx.stroke(); ctx.setLineDash([]); }
+      else { ctx.fillStyle = c; ctx.globalAlpha = 0.22; ctx.fillRect(lx, 4, 16, 12); ctx.globalAlpha = 1; }
+      ctx.fillStyle = col.muted; ctx.fillText(t, lx + 22, 10); lx += 22 + ctx.measureText(t).width + 14;
+    }
+  }
+}

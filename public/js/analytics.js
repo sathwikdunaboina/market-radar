@@ -843,8 +843,9 @@ export function gammaExposure(ch, { now = Date.now(), mult = 1, span = 0.06 } = 
     }
     prev = { S, g };
   }
-  const byMax = (key, sgn) => out.reduce((b, r) => (sgn * r[key] > sgn * (b ? b[key] : 0) ? r : b), null);
-  const cw = byMax('call', 1), pw = byMax('put', -1);
+  // walls: the strike with the most call gamma at or above spot, and the most put gamma at or below it
+  const byMax = (key, sgn, keep) => out.filter(keep).reduce((b, r) => (sgn * r[key] > sgn * (b ? b[key] : 0) ? r : b), null);
+  const cw = byMax('call', 1, (r) => r.k >= spot), pw = byMax('put', -1, (r) => r.k <= spot);
   return { rows: out, net: out.reduce((a, r) => a + r.net, 0), flip, callWall: cw && cw.k, putWall: pw && pw.k, spot };
 }
 

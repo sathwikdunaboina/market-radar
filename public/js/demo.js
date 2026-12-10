@@ -1,6 +1,6 @@
 // Simulated market data with the same shapes as the live API, used when no live feed is reachable.
 // Deterministic per day; a simulated session clock advances one market minute every 4 seconds so the page moves.
-import { istParts, istDateKey, marketStatus, SESSION_OPEN, chainRow, bsPrice, resample } from './analytics.js';
+import { istParts, istDateKey, marketStatus, SESSION_OPEN, chainRow, bsPrice, resample, atmStats, atmIndex, yearsLeft, optionsSummary, unusualOptions, RATE } from './analytics.js';
 
 const DAY = 86400000, IST = 330 * 60000, SESSION_MIN = 375;
 const loaded = Date.now();
@@ -220,7 +220,8 @@ export function optionChain(universe, id, expiry) {
   else { const c = market(universe).stocks[id]; if (!c) return null; px = c[c.length - 1][4]; open = c[c.length - 2][4]; }
   const list = expiries(id === 'NIFTY'), exp = list.includes(expiry) ? expiry : list[0], far = list.indexOf(exp);
   const T = Math.max(0.5, (Date.parse(exp + 'T15:30:00+05:30') - Date.now()) / DAY) / 365;
-  const rs = rng(hash(id)), base = ix ? 0.11 + 0.04 * rs() : 0.22 + 0.2 * rs(), r = rng(hash(id + exp + istDateKey(Date.now())));
+  const rs = rng(hash(id)), r = rng(hash(id + exp + istDateKey(Date.now())));
+  const base = (ix ? 0.11 + 0.04 * rs() : 0.22 + 0.2 * rs()) * (0.92 + 0.05 * Math.log1p((T * 365) / 7)); // IV rises gently with time
   const step = ix ? ix.step : stepFor(px), atm = Math.round(px / step) * step, up = px / open - 1;
   const scale = (ix ? 2.2e5 : 4e5 + 3e6 * rs()) * (far === 0 ? 1 : 0.5 / far);
   const strikes = [];
@@ -236,6 +237,155 @@ export function optionChain(universe, id, expiry) {
     strikes.push(chainRow(k, side(true, ceW), side(false, peW)));
   }
   // NSE sets stock lots so one contract is worth at least ₹15 lakh; index lots come from Upstox only
-  const lot = ix ? null : (15e5 / px >= 100 ? Math.round(15e5 / px / 25) * 25 : Math.max(1, Math.round(15e5 / px)));
+  const lot = ix ? ix.lot || null : (15e5 / px >= 100 ? Math.round(15e5 / px / 25) * 25 : Math.max(1, Math.round(15e5 / px)));
   return { symbol: ix ? ix.nse : id, underlying: px, expiry: exp, expiries: list, lot, strikes, source: 'demo' };
+}
+
+// ---------- F&O desk (simulated) ----------
+const fnoOf = (u) => (u.sectors.find((s) => s.fno) || { stocks: [] }).stocks;
+const isIdx = (u, id) => u.indices.some((x) => x.id === id);
+const minutes = (u, id, sessions = 1) => (isIdx(u, id) ? indexCandles(u, id, sessions) : stockCandles(u, id, sessions));
+const nearestRow = (rows, k) => rows.reduce((b, r) => (Math.abs(r.k - k) < Math.abs(b.k - k) ? r : b), rows[0]);
+
+// One strike's call and put through today, priced off the simulated price path at a slowly drifting IV.
+export function straddle(universe, id, expiry, strike) {
+  const ch = optionChain(universe, id, expiry);
+  if (!ch) return { unavailable: true, reason: `${id} has no simulated options.` };
+  const rows = [...ch.strikes].sort((a, b) => a.k - b.k), a = atmStats(ch), ai = atmIndex(rows, a.spot);
+  const r = Number.isFinite(+strike) && strike !== '' && strike != null ? nearestRow(rows, +strike) : rows[ai];
+  const ivc = (r.ceIV || a.iv) / 100, ivp = (r.peIV || a.iv) / 100, c = resample(minutes(universe, id, 1), 5);
+  const pts = c.map((x, i) => {
+    const t = x[0] + 300000, T = Math.max(1 / (365 * 24), yearsLeft(ch.expiry, t)), drift = 1 + 0.04 * Math.sin(i / 9) - 0.0004 * i;
+    return [x[0], tick(bs(x[4], r.k, T, ivc * drift, true)), tick(bs(x[4], r.k, T, ivp * drift, false)), x[4]];
+  });
+  return { symbol: id, expiry: ch.expiry, expiries: ch.expiries, strike: r.k, atm: rows[ai].k, strikes: rows.slice(Math.max(0, ai - 10), ai + 11).map((x) => x.k), spot: a.spot, lot: ch.lot, pts, source: 'demo' };
+}
+export function term(universe, id) {
+  const first = optionChain(universe, id);
+  if (!first) return { unavailable: true, reason: `${id} has no simulated options.` };
+  const points = first.expiries.slice(0, 6).map((e) => { const a = atmStats(optionChain(universe, id, e)); return a && { expiry: e, days: a.days, iv: a.iv, straddle: a.straddle, k: a.k, spot: a.spot }; }).filter(Boolean);
+  return { symbol: id, source: 'demo', points };
+}
+// A recorded IV history (and India VIX for Nifty) ending near today's at-the-money IV.
+export function vol(universe, id) {
+  const ch = optionChain(universe, id), now = ch && atmStats(ch, Date.now());
+  const days = tradingDays(250), r = rng(hash(id + 'ivh'));
+  const end = now && now.iv > 0 ? now.iv : 15, hist = [];
+  let v = end * (0.85 + 0.3 * r());
+  const histDays = days.slice(-90, -1);
+  for (const t of histDays) { v += (end * (0.9 + 0.25 * r()) - v) * 0.08 + end * 0.035 * gauss(r); hist.push([istDateKey(t), +Math.max(end * 0.5, v).toFixed(2)]); }
+  const vixIx = universe.indices.find((x) => x.id === 'VIX'), rv = rng(hash('vix1y')), vix = [];
+  let x = 14;
+  for (const t of days) { x += (13.5 - x) * 0.05 + 0.6 * gauss(rv); x = Math.max(9.5, Math.min(28, x)); vix.push([istDateKey(t), +x.toFixed(2)]); }
+  if (vixIx && vix.length) vix[vix.length - 1][1] = market(universe).indices.VIX.at(-1)[4];
+  return { symbol: id, hist, vix: id === 'NIFTY' ? vix : [], session: istDateKey(days[days.length - 1]), source: 'demo' };
+}
+// Snapshots of an index chain every three simulated minutes: OI drifting from yesterday's level towards today's.
+export function oiHistory(universe, id) {
+  const ch = optionChain(universe, id);
+  if (!ch) return { unavailable: true, reason: `${id} has no simulated options.` };
+  const rows = [...ch.strikes].sort((a, b) => a.k - b.k), ai = atmIndex(rows, ch.underlying), keep = rows.slice(Math.max(0, ai - 15), ai + 16);
+  const c = minutes(universe, id, 1), r = rng(hash(id + 'oih' + istDateKey(Date.now()))), snaps = [];
+  const noise = keep.map(() => [0.6 + 0.8 * r(), 0.6 + 0.8 * r()]);
+  for (let i = 2; i < c.length; i += 3) {
+    const t = c[i][0], spot = c[i][4], g = Math.pow((i + 1) / SESSION_MIN, 0.7), T = Math.max(1 / (365 * 24), yearsLeft(ch.expiry, t));
+    const at = (row, j, p) => Math.max(0, Math.round(row[p + 'OI'] - row[p + 'Chg'] + row[p + 'Chg'] * Math.min(1.15, g * noise[j][p === 'ce' ? 0 : 1])));
+    const ceOI = keep.map((row, j) => at(row, j, 'ce')), peOI = keep.map((row, j) => at(row, j, 'pe'));
+    const ceLtp = keep.map((row) => tick(bs(spot, row.k, T, (row.ceIV || 14) / 100, true))), peLtp = keep.map((row) => tick(bs(spot, row.k, T, (row.peIV || 14) / 100, false)));
+    const snapChain = { underlying: spot, expiry: ch.expiry, strikes: keep.map((row, j) => ({ k: row.k, ceOI: ceOI[j], peOI: peOI[j], ceLtp: ceLtp[j], peLtp: peLtp[j], ceIV: row.ceIV, peIV: row.peIV })) };
+    const os = optionsSummary(snapChain), a = atmStats(snapChain, t);
+    snaps.push({ t, spot, exp: ch.expiry, pcr: +os.pcr.toFixed(2), ce: os.totalCE, pe: os.totalPE, mp: os.maxPain, atm: a.k, iv: +a.iv.toFixed(2), str: +a.straddle.toFixed(2), k: keep.map((x) => x.k), ceOI, peOI, ceLtp, peLtp });
+  }
+  return { symbol: id, day: istDateKey(Date.now()), every: 180, snaps, source: 'demo' };
+}
+// The option sweep: every F&O stock's chain, with a few contracts made to stand out.
+let sweepCache = null;
+export function sweep(universe) {
+  const m = Math.floor(simMinute() / 5), key = istDateKey(Date.now()) + m;
+  if (sweepCache && sweepCache.key === key) return sweepCache.v;
+  const syms = [...universe.indices.filter((x) => x.nse && !x.tickerOnly).map((x) => x.id), ...fnoOf(universe)], atm = {}, unusual = [];
+  for (const sym of syms) {
+    const ch = optionChain(universe, sym);
+    if (!ch) continue;
+    const r = rng(hash(sym + 'uoa' + istDateKey(Date.now()))), a = atmStats(ch), os = optionsSummary(ch);
+    if (!isIdx(universe, sym) && r() < 0.14) { // a burst of fresh positions in one near-the-money contract
+      const rows = [...ch.strikes].sort((x, y) => x.k - y.k), i = atmIndex(rows, ch.underlying) + Math.round((r() - 0.5) * 6), row = rows[Math.max(0, Math.min(rows.length - 1, i))];
+      const p = r() < 0.5 ? 'ce' : 'pe', extra = Math.round(row[p + 'OI'] * (0.3 + 1.2 * r()));
+      row[p + 'OI'] += extra; row[p + 'Chg'] = Math.abs(row[p + 'Chg']) + extra; row[p + 'Vol'] = Math.round((row[p + 'Vol'] || 1000) * (2 + 6 * r()));
+    }
+    const rk = rng(hash(sym + 'rank')), rank = Math.round(100 * rk()), n = 40 + Math.round(30 * rk());
+    atm[sym] = { iv: a.iv, straddle: a.straddle, spot: a.spot, expiry: ch.expiry, days: a.days, pcr: os.pcr, maxPain: os.maxPain, lot: ch.lot, at: Date.now(), rank, pct: Math.min(100, Math.max(0, rank + Math.round(10 * (rk() - 0.5)))), n };
+    unusual.push(...unusualOptions(ch, { sym, lot: ch.lot || 1, units: 'qty' }).slice(0, 3).map((u) => ({ ...u, at: Date.now() })));
+  }
+  unusual.sort((a, b) => b.score - a.score || b.turnover - a.turnover);
+  const v = { asOf: Date.now(), source: 'demo', total: syms.length, done: syms.length, atm, unusual: unusual.slice(0, 60) };
+  sweepCache = { key, v };
+  return v;
+}
+// Futures for the F&O stocks and NSE indices: the flow book's OI for the main contract, later months, basis.
+export function futures(universe) {
+  const f = flow(universe), mk = market(universe), rows = [], now = Date.now(), monthly = expiries(false).slice(0, 3);
+  const add = (sym, kind, spot, oi, prevOi) => {
+    const r = rng(hash(sym + 'fut' + istDateKey(now))), d0 = Math.max(0.1, (Date.parse(monthly[0] + 'T15:30:00+05:30') - now) / DAY);
+    const roll = d0 <= 7 ? 0.35 + 0.9 * r() * (1 - d0 / 8) : 0.04 + 0.1 * r();
+    const contracts = monthly.map((e, i) => {
+      const T = Math.max(0, (Date.parse(e + 'T15:30:00+05:30') - now) / (365 * DAY)), carryAdj = 1 + (r() - 0.45) * 0.004;
+      return { expiry: e, ltp: +(spot * Math.exp(RATE * T) * carryAdj).toFixed(2), oi: Math.round(i === 0 ? oi : i === 1 ? oi * roll : oi * roll * 0.08), main: i === 0 };
+    });
+    const g = 0.02 + 0.03 * r();
+    rows.push({ sym, kind, spot, contracts, oi, prevOi, oi15: Math.round(oi * (1 - (oi - prevOi) / oi * g * 2)), oi60: Math.round(oi * (1 - (oi - prevOi) / oi * g * 6)),
+      hist: kind === 'index' ? Array.from({ length: 40 }, (_, i) => [now - (40 - i) * 5 * 60000, Math.round(prevOi + (oi - prevOi) * ((i + 1) / 40) * (0.9 + 0.2 * r()))]) : undefined });
+  };
+  for (const ix of universe.indices.filter((x) => x.nse && !x.tickerOnly)) {
+    const r = rng(hash(ix.id + 'ioi')), prev = Math.round(1.2e7 * (0.5 + r())), spot = mk.indices[ix.id].at(-1)[4];
+    add(ix.id, 'index', spot, Math.round(prev * (1 + (r() - 0.45) * 0.06)), prev);
+  }
+  for (const [sym, st] of Object.entries(f.stocks)) add(sym, 'stock', mk.stocks[sym].at(-1)[4], st.oi, st.prevOi);
+  return { asOf: now, connected: true, error: '', rows, source: 'demo' };
+}
+// NSE participant-wise index futures and options positions for the last few weeks.
+export function participants() {
+  const days = tradingDays(23).slice(0, -1), r = rng(hash('part' + istDateKey(days[days.length - 1]))), out = [];
+  let fl = 0.22 + 0.15 * r(), cl = 0.6;
+  for (const t of days) {
+    fl = Math.max(0.1, Math.min(0.7, fl + 0.025 * gauss(r))); cl = Math.max(0.3, Math.min(0.75, 1.05 - fl - 0.2 + 0.02 * gauss(r)));
+    const tot = 6e5 * (0.9 + 0.2 * r()), part = (L, share) => ({ futIdxLong: Math.round(tot * share * L), futIdxShort: Math.round(tot * share * (1 - L)),
+      ceIdxLong: Math.round(9e5 * share * (0.8 + 0.4 * r())), ceIdxShort: Math.round(9e5 * share * (0.8 + 0.4 * r())), peIdxLong: Math.round(1e6 * share * (0.8 + 0.4 * r())), peIdxShort: Math.round(1e6 * share * (0.8 + 0.4 * r())),
+      futStkLong: Math.round(2e6 * share * (0.9 + 0.2 * r())), futStkShort: Math.round(2e6 * share * (0.9 + 0.2 * r())) });
+    out.push({ date: istDateKey(t), rows: { Client: part(cl, 0.32), DII: part(0.12 + 0.05 * r(), 0.16), FII: part(fl, 0.34), Pro: part(0.45 + 0.1 * gauss(r), 0.18) } });
+  }
+  return { days: out, error: '', checkedAt: Date.now(), source: 'demo' };
+}
+// A short Nifty strangle, a Bank Nifty call spread and a stock future, priced off the simulated chains.
+export function positions(universe) {
+  const out = [], spots = {}, now = Date.now(), r = rng(hash('pos' + istDateKey(now)));
+  const opt = (id, k0, type, qty, lots) => {
+    const ch = optionChain(universe, id);
+    if (!ch) return;
+    const rows = [...ch.strikes].sort((a, b) => a.k - b.k), row = nearestRow(rows, k0), p = type === 'CE' ? 'ce' : 'pe', ltp = row[p + 'Ltp'] || 1, avg = tick(ltp * (0.85 + 0.3 * r()));
+    spots[id] = ch.underlying;
+    out.push({ key: `DEMO|${id}${row.k}${type}`, symbol: `${id} ${row.k} ${type} ${ch.expiry}`, exchange: 'NFO', product: 'D', qty: qty * (lots || 1) * ch.lot, avg, ltp, close: avg, pnl: (ltp - avg) * qty * (lots || 1) * ch.lot, realised: 0, unrealised: (ltp - avg) * qty * (lots || 1) * ch.lot,
+      meta: { kind: 'option', underlying: id, strike: row.k, type, expiry: ch.expiry, lot: ch.lot } });
+  };
+  const n = market(universe).indices.NIFTY.at(-1)[4], b = market(universe).indices.BANKNIFTY.at(-1)[4];
+  opt('NIFTY', Math.round(n / 50) * 50 + 300, 'CE', -1, 2); opt('NIFTY', Math.round(n / 50) * 50 - 300, 'PE', -1, 2);
+  opt('BANKNIFTY', Math.round(b / 100) * 100, 'CE', 1, 1); opt('BANKNIFTY', Math.round(b / 100) * 100 + 500, 'CE', -1, 1);
+  const sym = fnoOf(universe).includes('RELIANCE') ? 'RELIANCE' : fnoOf(universe)[0], px = market(universe).stocks[sym].at(-1)[4], lot = Math.round(15e5 / px / 25) * 25 || 1, avg = +(px * (0.99 + 0.02 * r())).toFixed(2);
+  spots[sym] = px;
+  out.push({ key: `DEMO|${sym}FUT`, symbol: `${sym} FUT`, exchange: 'NFO', product: 'D', qty: lot, avg, ltp: px, close: avg, pnl: (px - avg) * lot, realised: 0, unrealised: (px - avg) * lot, meta: { kind: 'future', underlying: sym, expiry: expiries(false)[0], lot } });
+  out.push({ key: 'DEMO|closed', symbol: `NIFTY ${Math.round(n / 50) * 50} CE (closed)`, exchange: 'NFO', product: 'I', qty: 0, avg: 0, ltp: 0, close: 0, pnl: 1820, realised: 1820, unrealised: 0, meta: { kind: 'option', underlying: 'NIFTY', strike: Math.round(n / 50) * 50, type: 'CE', expiry: expiries(true)[0], lot: 65 } });
+  return { connected: true, at: now, positions: out, spots, source: 'demo' };
+}
+// A few sample trades so the journal screen has something to show without the server.
+export function sampleJournal() {
+  const days = tradingDays(16), r = rng(hash('journal')), setups = ['Index pick', 'Index pick', 'Breakout', 'Short strangle', 'Order block', 'Stock pick'], out = [];
+  days.forEach((t, i) => {
+    if (r() < 0.25) return;
+    const setup = setups[Math.floor(r() * setups.length)], short = setup === 'Short strangle', entry = Math.round(80 + 140 * r()), win = r() < (setup === 'Breakout' ? 0.4 : 0.6);
+    const exit = Math.max(0.05, Math.round(entry * (short ? (win ? 0.55 + 0.3 * r() : 1.25 + 0.4 * r()) : (win ? 1.2 + 0.4 * r() : 0.6 + 0.25 * r())) * 20) / 20);
+    const mins = 9 * 60 + 25 + Math.floor(r() * 300);
+    out.push({ id: 'sample' + i, date: istDateKey(t), time: `${String(Math.floor(mins / 60)).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}`, sym: setup.startsWith('Stock') ? 'TATASTEEL 160 CE' : `NIFTY ${26000 + 50 * Math.round((r() - 0.5) * 8)} ${r() < 0.5 ? 'CE' : 'PE'}`,
+      setup, side: short ? 'short' : 'long', qty: 65 * (1 + Math.floor(r() * 2)), entry, exit, fees: 60, notes: 'Sample trade (simulated)', src: 'sample' });
+  });
+  return out;
 }

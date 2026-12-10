@@ -2,22 +2,15 @@ import { init, state, getMarket, getIndexCandles, getOptions, getServerAlerts, r
 import * as A from './analytics.js';
 import { CandleChart, FanChart, gaugeSVG, sparkSVG, areaSpark, SPARKS } from './charts.js';
 import { simMinute } from './demo.js';
+import { initDesk, VIEW_GROUP, DESK_VIEWS, markSubnav } from './desk.js';
 
-const $ = (s, el = document) => el.querySelector(s);
-const $$ = (s, el = document) => [...el.querySelectorAll(s)];
-const esc = (s) => String(s).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
-const fT = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: false });
-const fTS = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
-const fD = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short' });
-const fDT = (t) => `${fD.format(t)}, ${fT.format(t)}`;
-const cls = (x) => (x > 0 ? 'up' : x < 0 ? 'down' : 'flat');
-const P = A.pctStr, F = A.fmt;
-const inr = (x) => (Number.isFinite(x) ? '₹' + F(x) : '–');
+import { $, $$, esc, fT, fTS, fD, fDT, cls, P, F, inr, fig, fExp, qty, srcName, srcTag } from './ui.js';
 const crore = (x) => (x >= 1e7 ? '₹' + (x / 1e7).toLocaleString('en-IN', { maximumFractionDigits: x >= 1e9 ? 0 : 1 }) + ' Cr' : '₹' + (x / 1e5).toFixed(1) + ' L');
 // Broad lists (Nifty 50, F&O, ...) overlap the industry sectors; a stock's home sector is its first industry one.
 const isBroad = (s) => !!(s && (s.broad || s.fno || ['Nifty 50', 'Sensex', 'Mid Select'].includes(s.name)));
 const fnoList = () => new Set((U.sectors.find((s) => s.fno) || { stocks: [] }).stocks);
-const VIEWS = ['home', 'sectors', 'picks', 'stocks', 'flow', 'sentiment', 'swing', 'chain'];
+const VIEWS = ['home', 'sectors', 'picks', 'stocks', 'flow', 'sentiment', 'swing', 'chain', ...DESK_VIEWS];
+let desk; // the F&O desk screens (desk.js)
 
 function heat(p) {
   const t = Math.max(-1, Math.min(1, p / 3)), k = Math.abs(t) ** 0.75;
@@ -28,7 +21,6 @@ const arrow = (s) => s > 0
   ? '<svg width="16" height="16" viewBox="0 0 16 16" role="img" aria-label="Bullish"><path d="M8 2l5.5 6.5H10V14H6V8.5H2.5z" fill="var(--up)"/></svg>'
   : s < 0 ? '<svg width="16" height="16" viewBox="0 0 16 16" role="img" aria-label="Bearish"><path d="M8 14l5.5-6.5H10V2H6v5.5H2.5z" fill="var(--down)"/></svg>'
     : '<svg width="16" height="16" viewBox="0 0 16 16" role="img" aria-label="Neutral"><rect x="3" y="7" width="10" height="2" rx="1" fill="var(--neutral)"/></svg>';
-const fig = (k, v, d = '', c = '') => `<div><div class="fig-k">${esc(k)}</div><div class="fig-v">${esc(v)}</div><div class="fig-d ${c}">${esc(d)}</div></div>`;
 
 let U;
 const sectorOf = {}, primary = {};
@@ -54,6 +46,7 @@ async function boot() {
   for (const [sym, list] of Object.entries(sectorOf)) primary[sym] = list.find((n) => !isBroad(byName[n])) || list[0];
   loadPrefs();
   buildStatic();
+  desk = initDesk({ S, U, showChain, openModal, toast, pushAlert, fnoList });
   window.addEventListener('hashchange', route);
   route();
   refreshIntra();
@@ -78,7 +71,7 @@ function tick() {
 }
 const refreshAll = once('all', async () => {
   S.nextAt = Date.now() + refreshMs();
-  const jobs = [refreshMarket(), refreshView(), refreshIntra()];
+  const jobs = [refreshMarket(), refreshView(true), refreshIntra()];
   if (state.live) jobs.push(pollServerAlerts(), refreshHealth());
   await Promise.allSettled(jobs);
   S.checkedAt = Date.now();
@@ -172,7 +165,7 @@ function buildStatic() {
     if (light) document.documentElement.dataset.theme = 'light'; else delete document.documentElement.dataset.theme;
     themeBtn.setAttribute('aria-label', light ? 'Switch to the dark theme' : 'Switch to the light theme');
     try { localStorage.setItem('mr-theme', light ? 'light' : 'dark'); } catch { /* ignore */ }
-    S.idxChart.draw(); if (S.mChart) S.mChart.draw(); S.fan.draw(); if (S.flChart) S.flChart.draw(); // canvas charts read the theme's colours when they draw
+    S.idxChart.draw(); if (S.mChart) S.mChart.draw(); S.fan.draw(); if (S.flChart) S.flChart.draw(); if (desk) desk.redraw(); // canvas charts read the theme's colours when they draw
   };
   themeBtn.setAttribute('aria-label', document.documentElement.dataset.theme === 'light' ? 'Switch to the dark theme' : 'Switch to the light theme');
   themeBtn.addEventListener('click', () => setTheme(document.documentElement.dataset.theme !== 'light'));
@@ -192,7 +185,7 @@ function buildStatic() {
   S.showTip = showTip; S.hideTip = () => { tip.hidden = true; };
   let hovSpark = null;
   document.addEventListener('pointermove', (e) => {
-    if (e.target.closest && e.target.closest('.fan')) return; // the fan chart shows its own tooltip
+    if (e.target.closest && e.target.closest('.fan, [data-own-tip]')) return; // these charts show their own tooltip
     const sp = e.target.closest && e.target.closest('.ispark[data-spark]');
     if (hovSpark && hovSpark !== sp) { hovSpark.classList.remove('hov'); hovSpark = null; }
     const d = sp && e.pointerType !== 'touch' && SPARKS.get(sp.dataset.spark);
@@ -234,14 +227,20 @@ function route() {
   if (h === 'howto') { openHowto(); return; }
   S.view = VIEWS.includes(h) ? h : S.view;
   for (const v of VIEWS) $('#v-' + v).hidden = v !== S.view;
-  $$('#tabs a').forEach((a) => { a.classList.toggle('on', a.dataset.v === S.view); a.setAttribute('aria-current', a.dataset.v === S.view ? 'page' : 'false'); });
+  const top = VIEW_GROUP[S.view] || S.view;
+  $$('#tabs a').forEach((a) => { a.classList.toggle('on', a.dataset.v === top); a.setAttribute('aria-current', a.dataset.v === top ? 'page' : 'false'); });
+  if (VIEW_GROUP[S.view]) { // a tab with sub-screens reopens the one used last
+    const a = $(`#tabs a[data-v="${top}"]`); if (a) a.setAttribute('href', '#' + S.view);
+    markSubnav(S.view);
+  }
   const tabs = $('#tabs'), on = $('#tabs a.on');
   if (on && tabs.scrollWidth > tabs.clientWidth) { const l = on.offsetLeft - tabs.offsetLeft; if (l < tabs.scrollLeft || l + on.offsetWidth > tabs.scrollLeft + tabs.clientWidth - 28) tabs.scrollLeft = l - 16; }
   if (S.view === 'sectors') renderTreemap();
   if (S.view === 'home') renderHome();
   refreshView();
 }
-function refreshView() {
+function refreshView(fromTick = false) {
+  if (DESK_VIEWS.includes(S.view)) return desk.refresh(S.view, fromTick);
   if (S.view === 'home') return refreshHome();
   if (S.view === 'picks') return refreshPicks();
   if (S.view === 'stocks') return refreshStockPicks();
@@ -691,12 +690,6 @@ const refreshSentiment = once('sent', async () => {
   }).join('');
   renderOI(opt, os, ix);
 });
-const srcName = (source) => ({ demo: 'Simulated', yahoo: 'Yahoo, delayed', upstox: 'Upstox', nse: 'NSE' }[source] || 'Live');
-function srcTag(sel, source) {
-  const el = $(sel);
-  el.className = 'src ' + (source === 'demo' ? 'demo' : 'live');
-  el.textContent = srcName(source);
-}
 function renderOI(opt, os, ix) {
   if (!opt || opt.unavailable) {
     $('#oi').innerHTML = `<p class="empty">${esc((opt && opt.reason) || 'Option chain unavailable.')}</p>`;
@@ -1197,14 +1190,6 @@ function swingAlerts() {
 }
 
 // ---------------- option chain ----------------
-const fExpF = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
-function fExp(iso) { const t = Date.parse(String(iso) + 'T00:00:00Z'); return Number.isFinite(t) ? fExpF.format(t) : String(iso || ''); }
-// Quantities in Indian units: 12.4 K, 3.25 L, 1.10 Cr.
-function qty(x, sign = false) {
-  if (x == null || !Number.isFinite(x)) return '–';
-  const a = Math.abs(x), s = x < 0 ? '−' : sign && x > 0 ? '+' : '';
-  return s + (a >= 1e7 ? (a / 1e7).toFixed(2) + ' Cr' : a >= 1e5 ? (a / 1e5).toFixed(2) + ' L' : a >= 1e3 ? (a / 1e3).toFixed(1) + ' K' : String(Math.round(a)));
-}
 const px2 = (x) => (x == null || !Number.isFinite(x) ? '–' : F(x));
 const chg2 = (x) => (x == null || !Number.isFinite(x) ? '–' : (x > 0 ? '+' : x < 0 ? '−' : '') + F(Math.abs(x)));
 const ivF = (x) => (x == null || !Number.isFinite(x) || x <= 0 ? '–' : x.toFixed(1));

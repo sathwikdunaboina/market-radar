@@ -21,7 +21,8 @@
     <a href="#flow" data-v="flow"><svg class="ti" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l14-7M7 12h14M7 12l14 7"/></svg>Order flow</a>
     <a href="#sentiment" data-v="sentiment"><svg class="ti" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 17a8 8 0 0 1 16 0"/><path d="M12 17l4.5-5.5"/></svg>Index sentiment</a>
     <a href="#swing" data-v="swing"><svg class="ti" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17l6-6 4 4 8-8"/><path d="M15 7h6v6"/></svg>Swing scanner</a>
-    <a href="#chain" data-v="chain"><svg class="ti" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 9.5h18M3 15h18M12 4v16"/></svg>Option chain</a>
+    <a href="#chain" data-v="chain"><svg class="ti" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 9.5h18M3 15h18M12 4v16"/></svg>Options</a>
+    <a href="#positions" data-v="positions"><svg class="ti" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="7" width="18" height="13" rx="2.5"/><path d="M8 7V5.5A1.5 1.5 0 0 1 9.5 4h5A1.5 1.5 0 0 1 16 5.5V7M3 12.5h18"/></svg>Positions</a>
   </nav>
   <div class="status">
     <span class="pill" id="mode">Loading…</span>
@@ -273,6 +274,7 @@
   </section>
 
   <section class="view" id="v-chain" hidden>
+    <nav class="subnav" data-group="options" aria-label="Options tools"></nav>
     <div class="head">
       <div>
         <h1 id="ch-title">Option chain</h1>
@@ -291,6 +293,267 @@
       <div class="ph"><h2 id="ch-h">Chain</h2><span class="src" id="ch-src"></span><span class="note" id="ch-note"></span></div>
       <div class="chain-wrap"><table class="chain" id="ch-tbl"></table></div>
       <p class="note" id="ch-foot"></p>
+    </div>
+  </section>
+
+  <section class="view" id="v-strategy" hidden>
+    <nav class="subnav" data-group="options" aria-label="Options tools"></nav>
+    <div class="head">
+      <div>
+        <h1 id="st-title">Strategy builder</h1>
+        <p class="sub">Pick a ready-made strategy or add legs from the option chain, then see what it makes or loses at every price, its breakevens, chance of profit, Greeks and margin.</p>
+      </div>
+      <div class="figs" id="st-figs"></div>
+    </div>
+    <div class="controls">
+      <div class="seg" id="st-idx" role="group" aria-label="Index"></div>
+      <label class="pick"><span>Stock</span><input id="st-sym" list="ch-list" placeholder="e.g. TATASTEEL" autocomplete="off" spellcheck="false" autocapitalize="characters"></label>
+      <label class="pick"><span>Expiry</span><select id="st-exp"></select></label>
+      <label class="pick"><span>Lot size</span><input id="st-lot" class="num" type="number" min="1" step="1" inputmode="numeric"></label>
+    </div>
+    <div class="tmpl" id="st-tmpl" role="group" aria-label="Ready-made strategies"></div>
+    <div class="st-grid">
+      <div class="st-main">
+        <div class="panel">
+          <div class="ph"><h2 id="st-pay-h">Payoff</h2><span class="src" id="st-src"></span><span class="note" id="st-pay-n"></span></div>
+          <div class="fig payoff" id="st-pay"></div>
+          <div class="st-sliders">
+            <label class="rng"><span>Date</span><input type="range" id="st-days" min="0" max="10" step="1" value="0"><b id="st-days-v">Today</b></label>
+            <label class="rng"><span>IV change</span><input type="range" id="st-iv" min="-10" max="10" step="1" value="0"><b id="st-iv-v">0 pts</b></label>
+          </div>
+        </div>
+        <div class="panel st-legs">
+          <div class="ph"><h2>Legs</h2><span class="note" id="st-legs-n"></span>
+            <div class="ph-btns"><button class="btn" id="st-add">Add leg</button><button class="btn" id="st-clear">Clear</button></div></div>
+          <div class="tbl-wrap"><table class="legs" id="st-legs"></table></div>
+          <p class="note">Entry prices start at the last traded price; type your own fill to see your real P&amp;L. Theta is per day, vega per IV point, delta in units of the underlying. Chance of profit treats the underlying as lognormal at the at-the-money IV, so it is a model figure.</p>
+        </div>
+      </div>
+      <div class="st-side">
+        <div class="panel">
+          <div class="ph"><h2>Numbers</h2><span class="note" id="st-stats-n"></span></div>
+          <div class="kv" id="st-stats"></div>
+        </div>
+        <div class="panel">
+          <div class="ph"><h2>Position size</h2></div>
+          <div class="size" id="st-size">
+            <label class="pick"><span>Capital ₹</span><input id="sz-cap" class="num" type="number" min="0" step="10000" inputmode="numeric"></label>
+            <label class="pick"><span>Risk per trade %</span><input id="sz-risk" class="num" type="number" min="0.1" max="100" step="0.5" inputmode="decimal"></label>
+            <label class="pick" id="sz-stop-l"><span>Stop-loss per lot ₹</span><input id="sz-stop" class="num" type="number" min="0" step="100" inputmode="numeric"></label>
+          </div>
+          <div class="kv" id="sz-out"></div>
+          <button class="btn" id="sz-apply">Use this many lots</button>
+        </div>
+      </div>
+    </div>
+    <p class="fine">Options can lose their whole premium, and sold options can lose much more. Figures are estimates for research, not advice.</p>
+  </section>
+
+  <section class="view" id="v-vol" hidden>
+    <nav class="subnav" data-group="options" aria-label="Options tools"></nav>
+    <div class="head">
+      <div>
+        <h1 id="vo-title">Volatility</h1>
+        <p class="sub">How far the market expects a move, what the straddle is doing today, where IV sits across strikes and expiries, and whether options are cheap or expensive against their own history.</p>
+      </div>
+      <div class="figs" id="vo-figs"></div>
+    </div>
+    <div class="controls">
+      <div class="seg" id="vo-idx" role="group" aria-label="Index"></div>
+      <label class="pick"><span>Stock</span><input id="vo-sym" list="ch-list" placeholder="e.g. RELIANCE" autocomplete="off" spellcheck="false" autocapitalize="characters"></label>
+      <label class="pick"><span>Expiry</span><select id="vo-exp"></select></label>
+    </div>
+    <div class="split">
+      <div class="panel">
+        <div class="ph"><h2 id="vo-em-h">Expected move</h2><span class="src" id="vo-src"></span></div>
+        <div class="fig chart" id="vo-chart"></div>
+        <p class="note">Dashed lines: one standard deviation for today (from the previous close) and to expiry (from the price now), at the at-the-money IV. About two days in three should end inside, under the model.</p>
+      </div>
+      <div class="panel">
+        <div class="ph"><h2>Ranges</h2></div>
+        <div class="kv" id="vo-em"></div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="ph"><h2 id="vo-sd-h">ATM straddle today</h2><span class="note" id="vo-sd-n"></span>
+        <label class="sel"><span class="seg-l">Strike</span><select id="vo-strike" aria-label="Straddle strike"></select></label></div>
+      <div class="fig line" id="vo-straddle"></div>
+    </div>
+    <div class="cols2">
+      <div class="panel">
+        <div class="ph"><h2>IV smile</h2><span class="note" id="vo-smile-n"></span></div>
+        <div class="fig line" id="vo-smile"></div>
+      </div>
+      <div class="panel">
+        <div class="ph"><h2>Term structure</h2><span class="note" id="vo-term-n"></span></div>
+        <div class="fig line" id="vo-term"></div>
+      </div>
+    </div>
+    <div class="cols2">
+      <div class="panel">
+        <div class="ph"><h2 id="vo-rank-h">IV rank</h2><span class="note" id="vo-rank-n"></span></div>
+        <div class="kv" id="vo-rank"></div>
+        <div class="fig line short" id="vo-hist"></div>
+      </div>
+      <div class="panel">
+        <div class="ph"><h2>IV across F&amp;O stocks</h2><span class="note" id="vo-scan-n"></span>
+          <div class="seg" id="vo-scan-sort" role="group" aria-label="Sort"><button data-s="rich">Richest</button><button data-s="cheap">Cheapest</button></div></div>
+        <div class="tbl-wrap scan"><table class="grid-t" id="vo-scan"></table></div>
+      </div>
+    </div>
+    <details class="howto-box">
+      <summary>How to read volatility</summary>
+      <p><b>Expected move.</b> One standard deviation is price × IV × √(days ÷ 365). The at-the-money straddle costs about 0.8 of that, so a straddle buyer needs a move larger than the straddle price by expiry to profit.</p>
+      <p><b>IV smile and skew.</b> Out-of-the-money puts usually carry more IV than calls because traders pay for protection. The 25-delta risk reversal is put IV minus call IV at about 25 delta: a jump means fear is rising.</p>
+      <p><b>Term structure.</b> Normally IV rises with time to expiry. When near expiries carry more IV than far ones (inverted), the market expects something soon, such as results or an event.</p>
+      <p><b>IV rank and percentile.</b> Rank places today's IV between the lowest (0) and highest (100) of its history; percentile is the share of past days below today. High readings favour selling premium, low readings favour buying. Market Radar records one at-the-money IV per symbol each day (from the expiry at least a week away), so ranks become meaningful after a few weeks of running. For Nifty, India VIX gives a full year straight away. IV ÷ HV compares IV with the stock's own 20-day realised volatility.</p>
+    </details>
+  </section>
+
+  <section class="view" id="v-oi" hidden>
+    <nav class="subnav" data-group="options" aria-label="Options tools"></nav>
+    <div class="head">
+      <div>
+        <h1 id="oi-title">Open interest and futures</h1>
+        <p class="sub">Where option writers are adding and cutting positions through the day, gamma levels, the expiry week, what FIIs hold in index futures, which stock futures are seeing OI spurts and which option contracts are trading unusually.</p>
+      </div>
+      <div class="figs" id="oi-figs"></div>
+    </div>
+    <div class="controls">
+      <div class="seg" id="oi-idx" role="group" aria-label="Index"></div>
+      <div class="seg" id="oi-win" role="group" aria-label="Change over"><span class="seg-l">Change</span><button data-w="day">Since yesterday</button><button data-w="open">Since open</button><button data-w="60">Last hour</button><button data-w="15">Last 15 min</button></div>
+    </div>
+    <div class="cols2 wide-l">
+      <div class="panel">
+        <div class="ph"><h2 id="oi-chg-h">Change in OI by strike</h2><span class="src" id="oi-src2"></span><span class="lg"><i style="background:var(--down)"></i>Calls <i style="background:var(--up)"></i>Puts</span></div>
+        <div class="bars" id="oi-bars"></div>
+        <p class="note" id="oi-bars-n"></p>
+      </div>
+      <div class="panel">
+        <div class="ph"><h2>Through the session</h2><span class="note" id="oi-sess-n"></span></div>
+        <div class="fig line short" id="oi-pcr"></div>
+        <div class="fig line short" id="oi-tot"></div>
+      </div>
+    </div>
+    <div class="cols2">
+      <div class="panel">
+        <div class="ph"><h2>Gamma levels</h2><span class="note">estimate</span><span class="lg"><i style="background:var(--s1)"></i>Net gamma, ₹ per 1% move</span></div>
+        <div class="bars" id="oi-gex"></div>
+        <div class="kv" id="oi-gex-kv"></div>
+      </div>
+      <div class="panel">
+        <div class="ph"><h2>Expiry week</h2><span class="note" id="oi-exp-n"></span></div>
+        <div class="kv" id="oi-expiry"></div>
+        <div class="tbl-wrap"><table class="grid-t" id="oi-futs"></table></div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="ph"><h2>Who holds index futures</h2><span class="src" id="oi-part-src"></span><span class="note" id="oi-part-n"></span></div>
+      <div class="cols2 tight">
+        <div><div class="fig line short" id="oi-part"></div></div>
+        <div class="tbl-wrap"><table class="grid-t" id="oi-part-t"></table></div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="ph"><h2>Stock futures: OI spurts</h2><span class="note" id="oi-sp-n"></span>
+        <div class="seg" id="oi-sp-f" role="group" aria-label="Build-up"><button data-f="all">All</button><button data-f="long">Long build-up</button><button data-f="short">Short build-up</button><button data-f="cover">Short covering</button><button data-f="unwind">Long unwinding</button></div></div>
+      <div class="tbl-wrap"><table class="grid-t" id="oi-sp"></table></div>
+    </div>
+    <div class="panel">
+      <div class="ph"><h2>Unusual options activity</h2><span class="note" id="oi-ua-n"></span></div>
+      <div class="tbl-wrap"><table class="grid-t" id="oi-ua"></table></div>
+    </div>
+    <details class="howto-box">
+      <summary>How to read open interest</summary>
+      <p><b>Change in OI.</b> Call OI added above the price is writers building resistance; put OI added below is support. "Since yesterday" comes straight from the option chain. The shorter windows use the snapshots Market Radar takes of each index's chain while it runs (every minute with Upstox, every three minutes from NSE), so they start when the server does.</p>
+      <p><b>Gamma levels.</b> Gamma exposure by strike, assuming option writers hold the other side of buyers: call OI adds gamma, put OI takes it away. Above the flip level, hedging tends to damp moves; below it, to speed them up. Who holds what by strike is not public in India, so treat these as rough levels, not facts.</p>
+      <p><b>Futures.</b> Build-up compares the price move with the change in futures OI against yesterday's close (rising price and OI: long build-up; falling price, rising OI: short build-up; rising price, falling OI: short covering; both falling: long unwinding). Basis is futures minus spot; cost of carry annualises it. Rollover is the share of OI already in later months, which matters in expiry week.</p>
+      <p><b>Participants.</b> NSE publishes each session's open interest by participant type in the evening. A low FII long share in index futures means FIIs are mostly short.</p>
+      <p><b>Unusual activity.</b> Contracts where OI jumped by half or more of yesterday's or volume is at least four times the median of nearby strikes, with at least ₹20 lakh of premium traded. The sweep checks each F&amp;O stock's chain in turn (every few minutes with Upstox, slower from NSE).</p>
+    </details>
+  </section>
+
+  <section class="view" id="v-positions" hidden>
+    <nav class="subnav" data-group="desk" aria-label="Your trading"></nav>
+    <div class="head">
+      <div>
+        <h1 id="ps-title">Positions</h1>
+        <p class="sub">Today's positions from your Upstox account with live P&amp;L, Greeks and payoff, plus alerts to Telegram when your P&amp;L or a price level is hit. Read only: Market Radar never places or changes orders.</p>
+      </div>
+      <div class="figs" id="ps-figs"></div>
+    </div>
+    <div class="banner-in" id="ps-note" hidden></div>
+    <div class="panel">
+      <div class="ph"><h2>Open and closed positions</h2><span class="src" id="ps-src"></span><span class="note" id="ps-n"></span></div>
+      <div class="tbl-wrap"><table class="grid-t" id="ps-tbl"></table></div>
+    </div>
+    <div class="split">
+      <div class="panel">
+        <div class="ph"><h2 id="ps-pay-h">Payoff</h2><label class="sel"><span class="seg-l">Underlying</span><select id="ps-und" aria-label="Underlying"></select></label>
+          <button class="btn" id="ps-open">Open in Strategy builder</button></div>
+        <div class="fig payoff" id="ps-pay"></div>
+      </div>
+      <div class="panel">
+        <div class="ph"><h2>Risk alerts</h2><span class="note" id="ra-n"></span></div>
+        <form class="ra-form" id="ra-form">
+          <label class="pick"><span>When</span><select id="ra-kind"><option value="pnl-below">P&amp;L at or below</option><option value="pnl-above">P&amp;L at or above</option><option value="spot-below">Price at or below</option><option value="spot-above">Price at or above</option></select></label>
+          <label class="pick" id="ra-sym-l"><span>Symbol</span><input id="ra-sym" list="ra-list" placeholder="NIFTY" autocomplete="off" spellcheck="false" autocapitalize="characters"></label>
+          <datalist id="ra-list"></datalist>
+          <label class="pick"><span id="ra-val-l">₹</span><input id="ra-val" class="num" type="number" step="any" required></label>
+          <label class="pick"><span>Note</span><input id="ra-note" class="txt" maxlength="120" placeholder="optional"></label>
+          <button class="btn primary" type="submit">Add alert</button>
+        </form>
+        <ul class="ra-list" id="ra-rules"></ul>
+      </div>
+    </div>
+  </section>
+
+  <section class="view" id="v-journal" hidden>
+    <nav class="subnav" data-group="desk" aria-label="Your trading"></nav>
+    <div class="head">
+      <div>
+        <h1 id="jr-title">Trade journal</h1>
+        <p class="sub">Log each trade with its setup and reason, then see what works: win rate, profit factor and drawdown, by setup, weekday and time of day.</p>
+      </div>
+      <div class="figs five" id="jr-figs"></div>
+    </div>
+    <div class="banner-in" id="jr-note" hidden></div>
+    <div class="controls">
+      <div class="seg" id="jr-range" role="group" aria-label="Period"><button data-r="all">All</button><button data-r="30">Last 30 days</button><button data-r="month">This month</button></div>
+      <label class="sel"><span class="seg-l">Setup</span><select id="jr-setup" aria-label="Setup"></select></label>
+      <div class="ph-btns"><button class="btn" id="jr-import">Import today's closed Upstox trades</button><button class="btn" id="jr-csv">Export CSV</button></div>
+    </div>
+    <div class="cols2 wide-l">
+      <div class="panel">
+        <div class="ph"><h2>Equity curve</h2><span class="note" id="jr-curve-n"></span></div>
+        <div class="fig line" id="jr-curve"></div>
+      </div>
+      <div class="panel">
+        <div class="ph"><h2>What works</h2><div class="seg" id="jr-by" role="group" aria-label="Group by"><button data-b="setup">Setup</button><button data-b="day">Weekday</button><button data-b="hour">Hour</button></div></div>
+        <div id="jr-groups" class="jr-groups"></div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="ph"><h2 id="jr-form-h">Add a trade</h2></div>
+      <form class="jr-form" id="jr-form">
+        <label class="pick"><span>Date</span><input id="jf-date" type="date" required></label>
+        <label class="pick"><span>Time</span><input id="jf-time" type="time"></label>
+        <label class="pick"><span>Instrument</span><input id="jf-sym" class="txt" required maxlength="40" placeholder="NIFTY 26000 CE" autocapitalize="characters"></label>
+        <label class="pick"><span>Setup</span><input id="jf-setup" class="txt" list="jf-setups" maxlength="40" placeholder="Index pick"></label>
+        <datalist id="jf-setups"></datalist>
+        <label class="pick"><span>Side</span><select id="jf-side"><option value="long">Bought first</option><option value="short">Sold first</option></select></label>
+        <label class="pick"><span>Quantity</span><input id="jf-qty" class="num" type="number" min="0" step="1"></label>
+        <label class="pick"><span>Entry</span><input id="jf-entry" class="num" type="number" step="0.05"></label>
+        <label class="pick"><span>Exit</span><input id="jf-exit" class="num" type="number" step="0.05"></label>
+        <label class="pick"><span>Fees ₹</span><input id="jf-fees" class="num" type="number" step="1" min="0"></label>
+        <label class="pick wide"><span>Notes</span><input id="jf-notes" class="txt" maxlength="1000" placeholder="Why you took it, what you would do differently"></label>
+        <input type="hidden" id="jf-id">
+        <div class="ph-btns"><button class="btn primary" type="submit" id="jf-save">Save trade</button><button class="btn" type="button" id="jf-cancel" hidden>Cancel edit</button></div>
+      </form>
+    </div>
+    <div class="panel">
+      <div class="ph"><h2>Trades</h2><span class="note" id="jr-n"></span></div>
+      <div class="tbl-wrap"><table class="grid-t" id="jr-tbl"></table></div>
     </div>
   </section>
 

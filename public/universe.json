@@ -1,9 +1,9 @@
 {
   "indices": [
-    {"id": "NIFTY", "name": "Nifty 50", "yahoo": "^NSEI", "upstox": "NSE_INDEX|Nifty 50", "nse": "NIFTY", "breadth": "Nifty 50", "step": 50, "demo": 26150},
-    {"id": "BANKNIFTY", "name": "Bank Nifty", "yahoo": "^NSEBANK", "upstox": "NSE_INDEX|Nifty Bank", "nse": "BANKNIFTY", "breadth": "Bank", "step": 100, "demo": 59200},
-    {"id": "FINNIFTY", "name": "Fin Nifty", "yahoo": "NIFTY_FIN_SERVICE.NS", "upstox": "NSE_INDEX|Nifty Fin Service", "nse": "FINNIFTY", "breadth": "Fin Service", "step": 50, "demo": 27600},
-    {"id": "SENSEX", "name": "Sensex", "yahoo": "^BSESN", "upstox": "BSE_INDEX|SENSEX", "breadth": "Sensex", "step": 100, "demo": 85600},
+    {"id": "NIFTY", "name": "Nifty 50", "yahoo": "^NSEI", "upstox": "NSE_INDEX|Nifty 50", "nse": "NIFTY", "breadth": "Nifty 50", "step": 50, "lot": 65, "demo": 26150},
+    {"id": "BANKNIFTY", "name": "Bank Nifty", "yahoo": "^NSEBANK", "upstox": "NSE_INDEX|Nifty Bank", "nse": "BANKNIFTY", "breadth": "Bank", "step": 100, "lot": 30, "demo": 59200},
+    {"id": "FINNIFTY", "name": "Fin Nifty", "yahoo": "NIFTY_FIN_SERVICE.NS", "upstox": "NSE_INDEX|Nifty Fin Service", "nse": "FINNIFTY", "breadth": "Fin Service", "step": 50, "lot": 60, "demo": 27600},
+    {"id": "SENSEX", "name": "Sensex", "yahoo": "^BSESN", "upstox": "BSE_INDEX|SENSEX", "breadth": "Sensex", "step": 100, "lot": 20, "demo": 85600},
     {"id": "VIX", "name": "India VIX", "yahoo": "^INDIAVIX", "upstox": "NSE_INDEX|India VIX", "demo": 11.8, "tickerOnly": true}
   ],
   "sectors": [
