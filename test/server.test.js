@@ -30,7 +30,7 @@ test('server serves the app and answers the API without network', async () => {
   const n = await (await fetch(base + '/api/news')).json();
   assert.deepEqual(n.items, []); assert.deepEqual(n.stocks, []);
   assert.equal(n.feeds.length, 4, 'the default feeds');
-  assert.ok(['starting', 'off'].includes(n.reader.state)); assert.ok(n.since < Date.now());
+  assert.ok(n.since < Date.now()); assert.equal('reader' in n, false);
   assert.equal(Object.keys(await (await fetch(base + '/stock-names.json')).json()).length > 200, true);
 });
 

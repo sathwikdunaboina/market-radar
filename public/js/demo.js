@@ -1,5 +1,6 @@
 // Simulated market data with the same shapes as the live API, used when no live feed is reachable.
 // Deterministic per day; a simulated session clock advances one market minute every 4 seconds so the page moves.
+import { readHeadline } from './headlines.js';
 import { istParts, istDateKey, marketStatus, SESSION_OPEN, newsSummary, newsWindow, chainRow, bsPrice, stockStrikeStep, resample, atmStats, atmIndex, yearsLeft, optionsSummary, unusualOptions, RATE } from './analytics.js';
 
 const DAY = 86400000, IST = 330 * 60000, SESSION_MIN = 375;
@@ -391,28 +392,18 @@ export function sampleJournal() {
 }
 
 // ---------- news ----------
-// Sample headlines with Claude-style readings for the day's simulated movers, so the News screen can be tried
-// without the server. Each is marked as a sample and has no link.
+// Sample headlines for the day's simulated movers, read with the same word rules as real headlines, so the News
+// screen can be tried without the server. Every title starts with "Sample:" and names no real event.
 const NEWS_T = {
-  positive: [
-    [3, '{n} wins its largest-ever order, worth about ₹{k} crore', 'A large order lifts revenue visibility.'],
-    [2, '{n} quarterly profit beats estimates as margins widen', 'Profit above expectations on better margins.'],
-    [2, 'Brokerage upgrades {n} to buy, raises target price', 'An upgrade can bring fresh buying.'],
-    [1, '{n} board to consider a share buyback next week', 'A possible buyback supports the share price.'],
-  ],
-  negative: [
-    [3, '{n} warns of a large one-time loss this quarter', 'A big one-off loss will dent this year\'s profit.'],
-    [2, '{n} cuts its revenue outlook for the year', 'Lower guidance points to weaker earnings.'],
-    [2, 'Promoter sells a 3% stake in {n} through a block deal', 'A large stake sale adds supply of shares.'],
-    [1, 'Brokerage trims {n} target price after a soft update', 'A lower target can weigh on sentiment.'],
-  ],
-  neutral: [[1, '{n} schedules a board meeting to consider fund raising', 'Fund raising is planned; terms are not known yet.']],
+  positive: ['{n} wins its largest-ever order, worth about ₹{k} crore', '{n} quarterly profit beats estimates as margins widen',
+    'Brokerage upgrades {n} to buy, raises target price', '{n} board to consider a share buyback next week'],
+  negative: ['{n} warns of a large one-time loss this quarter', '{n} cuts its revenue outlook for the year',
+    'Promoter sells a 3% stake in {n} through a block deal', 'Brokerage trims {n} target price after a soft update'],
+  neutral: ['{n} schedules a board meeting to consider fund raising'],
 };
-const NEWS_MKT = [
-  ['positive', 2, 'Foreign investors turn net buyers of Indian shares for a third session', 'Foreign buying supports the broad market.'],
-  ['neutral', 1, 'Rupee steady against the dollar ahead of US inflation data', 'No clear effect on stocks yet.'],
-  ['negative', 1, 'Crude oil climbs 2% on supply worries', 'Costlier oil weighs on importers and the rupee.'],
-];
+const NEWS_MKT = ['Foreign investors turn net buyers of Indian shares for a third session',
+  'Rupee steady against the dollar ahead of US inflation data', 'Crude oil climbs 2% on supply worries'];
+
 export function news(universe, names = {}) {
   const b = build(universe), today = istDateKey(Date.now()), r = rng(hash('news' + today)), now = Date.now();
   const fno = new Set((universe.sectors.find((s) => s.fno) || { stocks: [] }).stocks);
@@ -423,10 +414,10 @@ export function news(universe, names = {}) {
   const items = [];
   let k = 0;
   const win = newsWindow(now), span = Math.max(60, Math.min(900, (now - win.since) / 60000 - 10));
-  const add = (title, effects, mins) => items.push({ id: 'demo' + ++k, title: 'Sample: ' + title, link: '', source: 'Sample', at: now - Math.min(mins, span) * 60000, syms: effects.filter((e) => e.symbol !== 'MARKET').map((e) => e.symbol), read: effects });
+  const add = (title, syms, mins) => items.push({ id: 'demo' + ++k, title: 'Sample: ' + title, link: '', source: 'Sample', at: now - Math.min(mins, span) * 60000, syms, read: readHeadline(title, syms) });
   const story = (sym, tone, i, mins) => {
-    const [strength, t, reason] = NEWS_T[tone][i % NEWS_T[tone].length];
-    add(t.replace('{n}', nm(sym)).replace('{k}', String(1000 + Math.floor(r() * 9000))), [{ symbol: sym, tone, strength, reason }], mins);
+    const t = NEWS_T[tone][i % NEWS_T[tone].length];
+    add(t.replace('{n}', nm(sym)).replace('{k}', String(1000 + Math.floor(r() * 9000))), [sym], mins);
   };
   ranked.slice(0, 4).forEach((s, i) => story(s, 'positive', i, 20 + Math.floor(r() * 600)));
   ranked.slice(-3).forEach((s, i) => story(s, 'negative', i, 20 + Math.floor(r() * 600)));
@@ -437,11 +428,10 @@ export function news(universe, names = {}) {
   const mixed = mid[Math.floor(r() * mid.length)] || ranked[6];
   story(mixed, 'positive', 1, 300); story(mixed, 'negative', 1, 45);
   story(mid[Math.floor(r() * mid.length)] || ranked[7], 'neutral', 0, 200);
-  NEWS_MKT.forEach(([tone, strength, title, reason], i) => add(title, [{ symbol: 'MARKET', tone, strength, reason }], 30 + i * 170));
+  NEWS_MKT.forEach((title, i) => add(title, [], 30 + i * 170));
   items.sort((x, y) => y.at - x.at);
   return {
     source: 'demo', asOf: now, since: win.since, day: win.day, items, stocks: newsSummary(items),
     feeds: [{ name: 'Sample headlines', ok: true, n: items.length, error: '', at: now }],
-    reader: { state: 'ready', model: '', note: '', demo: true, read: items.length, unread: 0, usage: null },
   };
 }

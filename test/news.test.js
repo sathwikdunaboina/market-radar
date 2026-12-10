@@ -1,20 +1,17 @@
-// News screen: feed parsing, matching headlines to stocks, the news day, the per-stock summary, the news desk,
-// Claude's reading (against a local stand-in for the API, so no real requests) and the index movers.
+// News screen: feed parsing, matching headlines to stocks, reading headlines with word rules, the news day, the
+// per-stock summary, the news desk and the index movers.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { readFileSync, rmSync } from 'node:fs';
 import * as A from '../public/js/analytics.js';
 import * as demo from '../public/js/demo.js';
 import { parseFeed, parseFeedList, buildMatcher, coreName, NewsDesk, decodeEntities } from '../lib/news.js';
-import { ClaudeReader, parseReading, NEWS_SCHEMA } from '../lib/reader.js';
+import { readHeadline } from '../public/js/headlines.js';
 
 const ist = (s) => Date.parse(s + '+05:30');
 const NAMES = JSON.parse(readFileSync(new URL('../public/stock-names.json', import.meta.url), 'utf8'));
-let sdk = true;
-try { await import('@anthropic-ai/sdk'); } catch { sdk = false; }
 
 const RSS = `<?xml version="1.0"?><rss version="2.0"><channel><title>Markets</title>
 <item><title><![CDATA[Tata Steel shares rise as steel prices firm up]]></title><link>https://example.com/a</link><pubDate>Thu, 10 Dec 2026 04:30:00 GMT</pubDate></item>
@@ -80,7 +77,7 @@ test('per-stock summary: score, tone, strength and the reason of the strongest r
   ];
   const s = Object.fromEntries(A.newsSummary(items).map((x) => [x.sym, x]));
   assert.deepEqual([s.AAA.score, s.AAA.tone, s.AAA.strength, s.AAA.reason, s.AAA.n], [5, 'positive', 3, 'Big order.', 2]);
-  assert.deepEqual([s.BBB.score, s.BBB.tone, s.BBB.n], [0, 'mixed', 2]);
+  assert.deepEqual([s.BBB.score, s.BBB.tone, s.BBB.n, s.BBB.reason], [0, 'mixed', 2, 'Upgrade., but downgrade.'], 'mixed: both sides');
   assert.deepEqual([s.CCC.tone, s.CCC.score, s.CCC.reason], ['negative', -2, 'Probe.']);
   assert.equal(s.DDD.tone, null, 'not read yet: listed by name match, no reading');
   assert.equal(s.EEE, undefined, 'read, with no effect on the stock');
@@ -88,139 +85,106 @@ test('per-stock summary: score, tone, strength and the reason of the strongest r
   assert.equal(A.newsSummary(items)[0].sym, 'AAA', 'strongest news first');
 });
 
-test('news desk: keeps the day\'s headlines once, searches big movers, reads each headline once', async (t) => {
+test('news desk: keeps the day\'s headlines once, searches big movers, reads each headline', async (t) => {
   const file = path.join(os.tmpdir(), `mr-news-${process.pid}.json`);
   t.after(() => rmSync(file, { force: true }));
   let now = ist('2026-12-10T10:00:00');
   const feed = (items) => `<rss><channel>${items.map(([title, at]) => `<item><title>${title}</title><link>https://example.com/${encodeURIComponent(title)}</link><pubDate>${new Date(at).toUTCString()}</pubDate></item>`).join('')}</channel></rss>`;
   const pages = {
-    'https://feed.example/a': feed([['Tata Steel gains on firm steel prices', ist('2026-12-10T09:00:00')], ['Old news about Infosys from Tuesday', ist('2026-12-08T11:00:00')]]),
-    'https://feed.example/b': feed([['Tata Steel gains on firm steel prices!', ist('2026-12-10T09:05:00')], ['Rupee opens flat against the dollar', ist('2026-12-10T09:10:00')]]),
+    'https://feed.example/a': feed([['Tata Steel bags a large export order', ist('2026-12-10T09:00:00')], ['Old news about Infosys from Tuesday', ist('2026-12-08T11:00:00')]]),
+    'https://feed.example/b': feed([['Tata Steel bags a large export order!', ist('2026-12-10T09:05:00')], ['Rupee opens flat against the dollar', ist('2026-12-10T09:10:00')]]),
   };
   const asked = [];
   const fetchText = async (url) => { asked.push(url); if (url.startsWith('https://search.example/')) return feed([['Why the stock jumped today, explained', now - 60000]]); if (!pages[url]) throw new Error('HTTP 404 from feed.example'); return pages[url]; };
-  const reads = [];
-  const reader = {
-    usable: true, ready: async () => true, status: () => ({ state: 'ready', model: 'm', note: '' }),
-    read: async (items, names) => { reads.push(items.map((i) => i.title)); assert.ok(names.TATASTEEL); return new Map(items.filter((i) => i.syms.includes('TATASTEEL')).map((i) => [i.id, [{ symbol: 'TATASTEEL', tone: 'positive', strength: 2, reason: 'Higher prices.' }]])); },
-  };
   const names = { TATASTEEL: 'Tata Steel Limited', INFY: 'Infosys Limited', SBIN: 'State Bank of India' };
   const desk = new NewsDesk({
     fetchText, feeds: parseFeedList('A|https://feed.example/a\nB|https://feed.example/b\nC|https://feed.example/c'), names: () => names, movers: () => ['SBIN'],
-    reader, file, searchUrl: 'https://search.example/?q={q}', now: () => now,
+    file, searchUrl: 'https://search.example/?q={q}', now: () => now,
   });
   await desk.refresh();
   let j = desk.toJSON();
-  assert.deepEqual(j.items.map((i) => i.title).sort(), ['Rupee opens flat against the dollar', 'Tata Steel gains on firm steel prices', 'Why the stock jumped today, explained']);
+  assert.deepEqual(j.items.map((i) => i.title).sort(), ['Rupee opens flat against the dollar', 'Tata Steel bags a large export order', 'Why the stock jumped today, explained']);
   assert.deepEqual(j.items.find((i) => i.title.startsWith('Why')).syms, ['SBIN'], 'a mover\'s search result is tied to it');
   assert.ok(asked.some((u) => u.includes(encodeURIComponent('"State Bank of India" shares'))));
   assert.deepEqual(j.feeds.map((f) => f.ok), [true, true, false]);
   assert.match(j.feeds[2].error, /404/);
-  assert.equal(reads.length, 1); assert.equal(reads[0].length, 3);
-  assert.equal(j.reader.read, 3); assert.equal(j.reader.unread, 0);
-  assert.deepEqual(j.stocks.map((s) => [s.sym, s.tone]), [['TATASTEEL', 'positive']], 'headlines read as having no effect are not listed');
-  // Next refresh: nothing new to read, and the mover is not searched again within three hours.
+  assert.ok(j.items.every((it) => Array.isArray(it.read)), 'every headline is read as it arrives');
+  assert.deepEqual(j.stocks.map((s) => [s.sym, s.tone, s.reason]), [['TATASTEEL', 'positive', 'Wins an order or contract'], ['SBIN', 'neutral', '']]);
+  assert.deepEqual(j.items.find((i) => i.title.startsWith('Rupee')).read.map((e) => [e.symbol, e.tone]), [['MARKET', 'neutral']]);
+  // Next refresh: nothing new, and the mover is not searched again within three hours.
   now += 10 * 60000; asked.length = 0;
   await desk.refresh();
-  assert.equal(reads.length, 1, 'each headline is read once');
+  assert.equal(desk.toJSON().items.length, 3);
   assert.ok(!asked.some((u) => u.startsWith('https://search.example/')));
   await new Promise((r) => setTimeout(r, 2100)); // the file is written at most every two seconds
-  const again = new NewsDesk({ fetchText: async () => '<rss></rss>', feeds: [], names: () => names, reader: null, file, now: () => now });
-  assert.equal(again.toJSON().items.length, 3, 'headlines and readings survive a restart');
+  const again = new NewsDesk({ fetchText: async () => '<rss></rss>', feeds: [], names: () => names, file, now: () => now });
+  assert.equal(again.toJSON().items.length, 3, 'headlines survive a restart');
+  assert.equal(again.toJSON().stocks[0].tone, 'positive', 'and are read again on loading');
   // The next news day drops yesterday's headlines.
   now = ist('2026-12-11T08:30:00');
   await again.refresh();
   assert.equal(again.toJSON().items.length, 0);
 });
 
-test('Claude reading: parse and validate the structured reply', () => {
-  const items = [{ id: 'a' }, { id: 'b' }];
-  const got = parseReading({ items: [
-    { i: 1, effects: [{ symbol: 'tatasteel', tone: 'positive', strength: 5, reason: '  Higher   prices. ' }, { symbol: 'FAKE', tone: 'positive', strength: 1, reason: 'x' }, { symbol: 'TATASTEEL', tone: 'negative', strength: 1, reason: 'dup' }, { symbol: 'MARKET', tone: 'bullish', strength: 1, reason: 'bad tone' }] },
-    { i: 2, effects: [] }, { i: 9, effects: [{ symbol: 'TATASTEEL', tone: 'positive', strength: 1, reason: 'no such headline' }] },
-  ] }, items, new Set(['TATASTEEL']));
-  assert.deepEqual([...got], [['a', [{ symbol: 'TATASTEEL', tone: 'positive', strength: 3, reason: 'Higher prices.' }]], ['b', []]]);
-  assert.equal(NEWS_SCHEMA.properties.items.items.properties.effects.items.additionalProperties, false);
+// [headline, stocks it names, expected reading: tone, or 'market <tone>', or 'none']
+const HEADLINES = [
+  ['Acme Infra bags ₹2,500 crore order from NHAI', 1, 'positive'],
+  ['Acme Tech Q2 profit rises 12%, beats estimates', 1, 'positive'],
+  ['Beta Soft Q2 profit falls 3%, misses estimates', 1, 'negative'],
+  ['Gamma IT profit rises 5% but revenue misses estimates', 1, 'neutral'],
+  ['Delta Bank profit falls but revenue rises', 1, 'negative'],
+  ['Jefferies upgrades Acme Telecom to buy, raises target to ₹2,100', 1, 'positive'],
+  ['Morgan Stanley downgrades Acme Paints, cuts target price', 1, 'negative'],
+  ['SEBI imposes penalty on Acme Holdings', 1, 'negative'],
+  ['SAT quashes SEBI penalty on Acme Holdings', 1, 'positive'],
+  ['Acme Pay denies report of ED probe', 1, 'neutral'],
+  ['ED raids offices of Acme Motors', 1, 'negative'],
+  ['Promoter releases pledge on 2% stake in Acme Tyres', 1, 'positive'],
+  ['Acme Metals board to consider fourth interim dividend', 1, 'positive'],
+  ['Acme Industries schedules board meeting to consider fund raising', 1, 'neutral'],
+  ['Acme Auto shares jump 3%', 1, 'neutral'],
+  ['Epsilon Bank CEO resigns amid accounting lapses', 1, 'negative'],
+  ['Acme Pharma gets USFDA approval for generic drug', 1, 'positive'],
+  ['Beta Pharma unit gets warning letter from USFDA', 1, 'negative'],
+  ['Acme Cars November sales rise 10%', 1, 'positive'],
+  ['Fire at Acme Petroleum refinery halts output', 1, 'negative'],
+  ['Zeta Bank Q3 loss narrows to ₹200 crore', 1, 'positive'],
+  ['Acme Mobile reports net loss of ₹7,000 crore, loss widens', 1, 'negative'],
+  ['Profit booking drags Acme Tech lower', 1, 'neutral'],
+  ['Acme Mining OFS: government to sell 2% stake', 1, 'negative'],
+  ['Fine Chemicals Q2 profit rises 20%', 1, 'positive'],
+  ['Acme Finance Q2 results: profit up 25% vs loss last year', 1, 'positive'],
+  ['Sensex falls 600 points; Acme Industries, Delta Bank drag', 2, 'market neutral'],
+  ['Stocks to watch: Acme, Beta, Gamma, Delta, Epsilon', 5, 'market neutral'],
+  ['FIIs turn net buyers, pump ₹3,000 crore into Indian equities', 0, 'market positive'],
+  ['FPIs pull out ₹10,000 crore from Indian stocks in November', 0, 'market negative'],
+  ['RBI cuts repo rate by 25 bps', 0, 'market positive'],
+  ['Rupee falls to record low against the dollar', 0, 'market negative'],
+  ['Crude oil climbs 2% on supply worries', 0, 'market negative'],
+  ['Retail inflation eases to 3.1% in November', 0, 'market positive'],
+  ['US announces new tariffs on Indian goods', 0, 'market negative'],
+  ['India and US sign trade deal, tariffs cut', 0, 'market positive'],
+  ['Celebrity wedding photos go viral', 0, 'none'],
+];
+test('word rules read headlines: direction for each stock, or for the market', () => {
+  for (const [title, n, want] of HEADLINES) {
+    const syms = ['AAA', 'BBB', 'CCC', 'DDD', 'EEE'].slice(0, n), r = readHeadline(title, syms);
+    const got = !r.length ? 'none' : r[0].symbol === 'MARKET' ? `market ${r[0].tone}` : r[0].tone;
+    assert.equal(got, want, title);
+    if (r.length && r[0].symbol !== 'MARKET') assert.deepEqual(r.map((e) => e.symbol), syms, 'one reading per named stock');
+  }
 });
-
-test('Claude reading: off, no SDK, and no credentials', async () => {
-  const off = new ClaudeReader({ env: { NEWS_AI: 'off' } });
-  assert.equal(await off.ready(), false); assert.equal(off.status().state, 'off');
-  const noSdk = new ClaudeReader({ env: {}, load: () => Promise.reject(new Error('Cannot find package')) });
-  assert.equal(await noSdk.ready(), false); assert.equal(noSdk.status().state, 'no-sdk'); assert.match(noSdk.status().note, /npm install/);
-  class NoKey { constructor() { throw new Error('Could not resolve authentication method. Expected either apiKey or authToken to be set.'); } }
-  const noKey = new ClaudeReader({ env: {}, load: async () => ({ default: NoKey }) });
-  assert.equal(await noKey.ready(), false); assert.equal(noKey.status().state, 'no-key'); assert.match(noKey.status().note, /ANTHROPIC_API_KEY/);
-});
-
-// A stand-in for the Anthropic API on localhost: lists models and answers messages with a canned reply.
-async function fakeApi(reply) {
-  const seen = [];
-  const srv = http.createServer(async (req, res) => {
-    let b = '';
-    for await (const c of req) b += c;
-    const body = b ? JSON.parse(b) : null;
-    seen.push({ method: req.method, url: req.url, headers: req.headers, body });
-    const [status, out] = req.url.startsWith('/v1/models')
-      ? [200, { data: [{ type: 'model', id: 'test-sonnet', display_name: 'S', created_at: '2026-10-01T00:00:00Z' }, { type: 'model', id: 'test-opus-old', display_name: 'O1', created_at: '2026-01-01T00:00:00Z' }, { type: 'model', id: 'test-opus-new', display_name: 'O2', created_at: '2026-09-01T00:00:00Z' }], has_more: false, first_id: 'a', last_id: 'b' }]
-      : reply(body, seen);
-    res.writeHead(status, { 'content-type': 'application/json' });
-    res.end(JSON.stringify(out));
-  });
-  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
-  return { seen, url: `http://127.0.0.1:${srv.address().port}`, close: () => new Promise((r) => { srv.closeAllConnections(); srv.close(r); }) };
-}
-const message = (json, stop = 'end_turn') => [200, { id: 'msg_1', type: 'message', role: 'assistant', model: 'test-opus-new', stop_reason: stop, stop_sequence: null,
-  content: [{ type: 'thinking', thinking: '', signature: 's' }, { type: 'text', text: JSON.stringify(json) }], usage: { input_tokens: 100, output_tokens: 50, cache_read_input_tokens: 2000, cache_creation_input_tokens: 0 } }];
-
-test('Claude reading: picks the newest Opus model and sends a structured, cached request', { skip: !sdk && 'npm install adds the Anthropic SDK' }, async (t) => {
-  const api = await fakeApi(() => message({ items: [{ i: 1, effects: [{ symbol: 'TATASTEEL', tone: 'positive', strength: 2, reason: 'Higher prices lift margins.' }] }, { i: 2, effects: [] }] }));
-  t.after(api.close);
-  const r = new ClaudeReader({ env: {}, clientOptions: { apiKey: 'test-key', baseURL: api.url, maxRetries: 0 } });
-  assert.equal(await r.ready(), true);
-  assert.equal(r.status().model, 'test-opus-new');
-  const items = [{ id: 'a', title: 'Tata Steel gains on firm steel prices', source: 'Mint', at: ist('2026-12-10T09:00:00'), syms: ['TATASTEEL'] }, { id: 'b', title: 'Rupee flat', source: 'ET', at: ist('2026-12-10T09:05:00'), syms: [] }];
-  const got = await r.read(items, { TATASTEEL: 'Tata Steel Limited', SBIN: 'State Bank of India' });
-  assert.deepEqual(got.get('a'), [{ symbol: 'TATASTEEL', tone: 'positive', strength: 2, reason: 'Higher prices lift margins.' }]);
-  assert.deepEqual(got.get('b'), []);
-  const m = api.seen.find((s) => s.method === 'POST');
-  assert.equal(m.url.split('?')[0], '/v1/messages');
-  assert.match(m.headers['anthropic-beta'], /server-side-fallback-2026-07-01/);
-  assert.equal(m.body.fallbacks, 'default');
-  assert.equal(m.body.model, 'test-opus-new');
-  assert.deepEqual(m.body.output_config.format, { type: 'json_schema', schema: NEWS_SCHEMA });
-  assert.equal(m.body.output_config.effort, 'low');
-  assert.deepEqual(m.body.system[0].cache_control, { type: 'ephemeral' });
-  assert.match(m.body.system[0].text, /\nSBIN: State Bank of India\nTATASTEEL: Tata Steel$/);
-  assert.match(m.body.messages[0].content, /^Headlines:\n1\. \[Mint, 09:00 IST\] Tata Steel gains on firm steel prices \(names found: TATASTEEL\)\n2\. \[ET, 09:05 IST\] Rupee flat$/);
-  assert.equal('temperature' in m.body, false);
-  assert.deepEqual(r.status().usage, { requests: 1, headlines: 2, input: 100, output: 50, cacheRead: 2000, cacheWrite: 0 });
-});
-
-test('Claude reading: a refusal, a long reply, a rejected fallback and a bad key', { skip: !sdk && 'npm install adds the Anthropic SDK' }, async (t) => {
-  let mode = 'refusal';
-  const api = await fakeApi((body) => {
-    if (mode === 'refusal') return message({ items: [] }, 'refusal');
-    if (mode === 'long') return body.messages[0].content.split('\n').length > 2 ? message({ items: [] }, 'max_tokens') : message({ items: [{ i: 1, effects: [{ symbol: 'SBIN', tone: 'negative', strength: 1, reason: 'r' }] }] });
-    if (mode === 'nofallback') return body.fallbacks ? [400, { type: 'error', error: { type: 'invalid_request_error', message: 'fallbacks: not supported for this model' } }] : message({ items: [] });
-    return [401, { type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } }];
-  });
-  t.after(api.close);
-  const r = new ClaudeReader({ env: { NEWS_MODEL: 'pinned-model' }, clientOptions: { apiKey: 'k', baseURL: api.url, maxRetries: 0 } });
-  assert.equal(await r.ready(), true);
-  assert.equal(r.status().model, 'pinned-model', 'NEWS_MODEL skips the model list');
-  const items = [{ id: 'a', title: 'one', at: 0, syms: [] }, { id: 'b', title: 'two', at: 0, syms: [] }];
-  const names = { SBIN: 'State Bank of India' };
-  assert.equal((await r.read(items, names)).size, 0); assert.match(r.status().note, /declined/);
-  mode = 'long';
-  const got = await r.read(items, names);
-  assert.deepEqual([...got.keys()], ['a', 'b'], 'halved until each part fits');
-  mode = 'nofallback';
-  await r.read(items, names);
-  assert.equal(r.fallbacks, false, 'the request is sent again without fallbacks');
-  mode = 'auth';
-  await assert.rejects(r.read(items, names));
-  assert.equal(r.status().state, 'no-key'); assert.equal(r.usable, false);
+test('word rules: strength, reasons and the words they came from', () => {
+  const [big] = readHeadline('Acme Steel wins its largest-ever export order', ['AAA']);
+  assert.deepEqual([big.tone, big.strength, big.reason], ['positive', 3, 'Wins an order or contract'], '"largest" adds strength');
+  assert.deepEqual(big.words, ['wins its largest-ever export order']);
+  const [two] = readHeadline('Acme Tech Q2 profit rises 8%, beats estimates', ['AAA']);
+  assert.deepEqual([two.strength, two.reason], [2, 'Results above estimates; profit up']);
+  const [mix] = readHeadline('Delta Bank profit falls but revenue rises', ['AAA']);
+  assert.deepEqual([mix.tone, mix.strength, mix.reason], ['negative', 1, 'Profit down; but sales or margins up'], 'news both ways is weaker');
+  const [fraud] = readHeadline('Lenders flag fraud at Acme Engineering', ['AAA']);
+  assert.equal(fraud.strength, 3);
+  assert.equal(readHeadline('Gamma IT profit rises but revenue misses estimates', ['AAA'])[0].reason, 'Mixed: profit up, but results below estimates');
 });
 
 test('index weights: refitted to daily moves, and points per member', () => {
@@ -263,7 +227,7 @@ test('stock trend: day, 5 and 20 sessions, against the 20-day average', () => {
   assert.ok(tr.vsSma20 > 0);
 });
 
-test('sample news for the demo: marked as samples, no links, read and summarised', () => {
+test('sample news for the demo: marked as samples, no links, read with the same rules', () => {
   const u = JSON.parse(readFileSync(new URL('../public/universe.json', import.meta.url), 'utf8'));
   const d = demo.news(u, NAMES);
   assert.equal(d.source, 'demo');
@@ -271,6 +235,7 @@ test('sample news for the demo: marked as samples, no links, read and summarised
   assert.ok(d.items.every((it) => it.title.startsWith('Sample: ') && it.link === '' && Array.isArray(it.read)));
   assert.ok(d.stocks.some((s) => s.tone === 'positive') && d.stocks.some((s) => s.tone === 'negative') && d.stocks.some((s) => s.tone === 'mixed'));
   assert.ok(d.items.some((it) => it.read.some((e) => e.symbol === 'MARKET')));
+  for (const it of d.items) assert.deepEqual(it.read, readHeadline(it.title.replace(/^Sample: /, ''), it.syms));
 });
 
 test('index weights in universe.json cover each index\'s members', () => {

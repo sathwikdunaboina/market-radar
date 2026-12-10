@@ -79,7 +79,7 @@ export async function getFlow(demoIfEmpty = false) {
   return demo.flow(state.universe);
 }
 
-// The day's market news (headlines, Claude's readings, a summary per stock). names: {SYM: company} for the sample.
+// The day's market news (headlines, their readings, a summary per stock). names: {SYM: company} for the sample.
 export async function getNews(names) {
   if (state.live) {
     try { return { ...(await api('api/news')), source: 'live' }; }

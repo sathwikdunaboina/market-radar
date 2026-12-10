@@ -190,7 +190,7 @@
     <div class="head">
       <div>
         <h1>News and index movers</h1>
-        <p class="sub">Which stocks are moving Nifty 50 and Bank Nifty today, and which stocks are in today's market news, with Claude's reading of each headline and the stock's price trend. The news day runs from the previous session's close.</p>
+        <p class="sub">Which stocks are moving Nifty 50 and Bank Nifty today, and which stocks are in today's market news, with a positive or negative reading of each headline and the stock's price trend. The news day runs from the previous session's close.</p>
       </div>
       <div class="figs" id="nw-figs"></div>
     </div>
@@ -222,7 +222,7 @@
     <details class="panel pk-how">
       <summary>How the news is read</summary>
       <p><b>Headlines.</b> The server collects headlines from free market news feeds every 10 minutes in market hours (hourly otherwise) and keeps the ones published since the previous session's close. Each headline is matched to stocks by company name, short names such as SBI or L&amp;T, and symbol. A stock that has moved 2% or more with no headline gets a news search of its own.</p>
-      <p><b>Claude's reading.</b> Once the server has Anthropic credentials (an <code>ant auth login</code> sign-in or an API key; see the README), Claude reads each new headline once and says which listed stocks it is likely to move today, whether the effect is positive, negative or neutral, how strong it is (minor, notable or major) and why, in one line. Headlines that only report price moves, or list stocks without news about each, are left out. A stock's score adds +1 to +3 for each positive reading and −1 to −3 for each negative one; its reading and reason come from its strongest headline on that side. Without credentials, headlines show without a reading.</p>
+      <p><b>Reading.</b> Each headline is read with built-in word rules, free and instantly: phrases such as "wins an order", "profit rises", "beats estimates", "upgrade" or "buyback" count as positive, and "misses estimates", "downgrade", "penalty", "fraud" or "CEO resigns" as negative, each with a strength (minor, notable or major) and a short reason. Words such as "record" or a 10%+ figure add strength; a headline with news both ways is weaker, or neutral when the two sides balance; a denial or a court's relief cancels an allegation. Headlines that only report a price move show as neutral, and a headline naming more than three stocks counts as a list, not news about each. For news about the whole market, rules read foreign investor flows, interest rates, the rupee, crude oil, inflation, growth and tariffs. Hover over a headline's dot for the words a reading came from. A stock's score adds +1 to +3 for each positive reading and −1 to −3 for each negative one; its reading and reason come from its strongest headline on that side. Rules read words, not meaning, so sarcasm, context and subtle news are missed.</p>
       <p><b>Trend.</b> Today's move, the change over 5 and 20 sessions, volume against usual (pro-rated during the session) and a 20-session price line. "Price moving with the news" means the stock has moved at least 0.3% in the direction of the reading.</p>
       <p>Readings come from headlines alone and can be wrong or late. Open the article and check before acting.</p>
     </details>
@@ -628,7 +628,7 @@
       <dt>Order flow</dt><dd>Every F&amp;O stock's session at once: a fan of intraday moves, volume by price with an estimated buy and sell split, order-block zones, futures build-up and a flow score out of 100. The full method is on the Order flow screen.</dd>
       <dt>Stock picks</dt><dd>The same rules applied to options on F&amp;O stocks, after a shortlist of the day's strongest F&amp;O movers. One strike per stock; new entries until 11:00 IST. Backtested on stocks with modelled premiums: the screen shows how the rules did.</dd>
       <dt>Index movers</dt><dd>Index points each member added or took away today: the index's previous close × the stock's weight × its % move. Weights are fitted each day to the last 90 daily moves of the index and its members, starting from the weights in universe.json.</dd>
-      <dt>Stocks in the news</dt><dd>Stocks named in headlines since the previous session's close. With an Anthropic API key, Claude reads each headline for direction (positive, negative or neutral), strength (minor, notable, major) and a one-line reason.</dd>
+      <dt>Stocks in the news</dt><dd>Stocks named in headlines since the previous session's close. Word rules read each headline for direction (positive, negative or neutral), strength (minor, notable, major) and a short reason.</dd>
       <dt>Trend ribbon</dt><dd>EMA of close with a trailing stop at an ATR(10) multiple. It only moves in the trend's direction; a close through it reverses the trend.</dd>
       <dt>Strategy builder</dt><dd>Payoff at expiry and on a chosen date, breakevens, chance of profit (lognormal at the at-the-money IV), Greeks and, with Upstox, the exchange margin for a set of option legs. Prices are Black-Scholes at 6.5% a year.</dd>
       <dt>Expected move</dt><dd>One standard deviation from the at-the-money IV: price × IV × √(days ÷ 365) to expiry, or ÷ √252 for one session. About two times in three the price ends inside it.</dd>

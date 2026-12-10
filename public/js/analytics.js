@@ -1069,8 +1069,9 @@ export function newsWindow(now = Date.now()) {
   do prev -= DAY; while (!weekday(prev));
   return { day: new Date(day).toISOString().slice(0, 10), since: prev - IST + (15 * 60 + 30) * 60000 };
 }
-// Effects are Claude's readings: [{symbol, tone, strength, reason}]. A stock's score adds +strength for each positive
-// reading and -strength for each negative one; its tone and reason come from its strongest reading on that side.
+// Effects are the headline readings (public/js/headlines.js): [{symbol, tone, strength, reason}]. A stock's score adds
+// +strength for each positive reading and -strength for each negative one; its tone and reason come from its strongest
+// reading on that side (or, for a neutral stock, its latest neutral reading with a reason).
 export function newsSummary(items) {
   const by = new Map();
   for (const it of items) {
@@ -1084,7 +1085,7 @@ export function newsSummary(items) {
       if (!e.tone) continue;
       s.read++;
       const sign = e.tone === 'positive' ? 1 : e.tone === 'negative' ? -1 : 0;
-      if (!sign) { s.neutral++; continue; }
+      if (!sign) { s.neutral++; if (e.reason && (!s.note || (it.at || 0) > s.note.at)) s.note = { reason: e.reason, at: it.at || 0 }; continue; }
       if (sign > 0) s.pos += e.strength; else s.neg += e.strength;
       const b = s.best[sign];
       if (!b || e.strength > b.strength || (e.strength === b.strength && (it.at || 0) > b.at)) s.best[sign] = { strength: e.strength, reason: e.reason, at: it.at || 0, id: it.id };
@@ -1093,8 +1094,11 @@ export function newsSummary(items) {
   return [...by.values()].map((s) => {
     const score = s.pos - s.neg, side = score > 0 ? 1 : score < 0 ? -1 : 0;
     const tone = !s.read ? null : side > 0 ? 'positive' : side < 0 ? 'negative' : s.pos ? 'mixed' : 'neutral';
-    const best = side ? s.best[side] : s.best[1] && s.best[-1] ? (s.best[1].strength >= s.best[-1].strength ? s.best[1] : s.best[-1]) : null;
-    return { sym: s.sym, n: s.items.length, items: s.items, score, pos: s.pos, neg: s.neg, tone, strength: best ? best.strength : 0, reason: best ? best.reason : '', at: s.at };
+    const both = !side && s.best[1] && s.best[-1];
+    const best = side ? s.best[side] : both ? (s.best[1].strength >= s.best[-1].strength ? s.best[1] : s.best[-1]) : null;
+    const lc = (x) => x.charAt(0).toLowerCase() + x.slice(1);
+    const reason = both && s.best[1].reason && s.best[-1].reason ? `${s.best[1].reason}, but ${lc(s.best[-1].reason)}` : best ? best.reason : s.note ? s.note.reason : '';
+    return { sym: s.sym, n: s.items.length, items: s.items, score, pos: s.pos, neg: s.neg, tone, strength: best ? best.strength : 0, reason, at: s.at };
   }).sort((a, b) => Math.abs(b.score) - Math.abs(a.score) || b.n - a.n || b.at - a.at);
 }
 

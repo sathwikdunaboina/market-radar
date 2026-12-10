@@ -1,5 +1,5 @@
 // News screen: the stocks moving Nifty 50 and Bank Nifty today (index points from each member's move), the stocks
-// in today's market news with Claude's reading of the headlines, and each stock's price trend.
+// in today's market news with a reading of each headline by word rules (headlines.js), and each stock's price trend.
 import * as A from './analytics.js';
 import { $, $$, esc, fT, fD, cls, P, F, fig, srcTag } from './ui.js';
 import { state, getNews } from './data.js';
@@ -63,15 +63,10 @@ function renderHead() {
   if (d && !d.unavailable) {
     const st = d.stocks || [], pos = st.filter((s) => s.tone === 'positive').length, neg = st.filter((s) => s.tone === 'negative').length;
     figs.push(fig('Headlines', String((d.items || []).length), d.since ? `since ${fT.format(d.since)} ${fD.format(d.since)}` : ''));
-    figs.push(fig('Stocks in the news', String(st.length), d.reader && d.reader.read ? `${pos} positive, ${neg} negative` : 'not read yet'));
-    const r = d.reader || {};
-    let f = fig('Read by Claude', r.state === 'ready' || r.read ? `${r.read || 0} of ${(r.read || 0) + (r.unread || 0)}` : 'Off', r.demo ? 'sample readings' : r.state === 'ready' ? 'each headline once' : 'see note below');
-    const u = r.usage;
-    if (u && u.requests) { // token use since the server started, to keep an eye on the cost
-      const k = (n) => `${F(n / 1000, n < 10000 ? 1 : 0)}k`;
-      f = f.replace('<div>', `<div data-tip="${esc(`Since the server started: ${u.requests} ${u.requests === 1 ? 'request' : 'requests'} to Claude${r.model ? ` (${r.model})` : ''} for ${u.headlines} headlines; ${k(u.input + u.cacheRead + u.cacheWrite)} tokens in (${k(u.cacheRead)} from the cache), ${k(u.output)} out.`)}">`);
-    }
-    figs.push(f);
+    figs.push(fig('Stocks in the news', String(st.length), st.length ? `${pos} positive, ${neg} negative` : ''));
+    const mk = (d.items || []).map((it) => (it.read || []).find((e) => e.symbol === 'MARKET')).filter(Boolean);
+    const mp = mk.filter((e) => e.tone === 'positive').length, mn = mk.filter((e) => e.tone === 'negative').length;
+    figs.push(fig('Market headlines', String(mk.length), mk.length ? `${mp} positive, ${mn} negative` : ''));
   }
   $('#nw-figs').innerHTML = figs.join('');
 }
@@ -126,12 +121,7 @@ function renderMovers() {
 }
 
 // ---------- stocks in the news ----------
-function readerNote(d) {
-  const r = (d && d.reader) || {};
-  if (r.demo) return 'Sample headlines and readings, simulated so you can try this screen. Start the server to see real headlines.';
-  if (r.state === 'ready' || r.state === 'starting') return r.unread ? `Claude is reading ${r.unread} new ${r.unread === 1 ? 'headline' : 'headlines'}; they show without a reading until then.` : '';
-  return `${r.note || 'Claude reading is off.'} Until then, headlines show without a positive or negative reading.`;
-}
+const readerNote = (d) => (d && d.source === 'demo' ? 'Sample headlines, read with the same word rules as real ones, so you can try this screen. Start the server to see real headlines.' : '');
 const agreeTag = (tone, pct) => {
   if (!Number.isFinite(pct) || !['positive', 'negative'].includes(tone) || Math.abs(pct) < 0.3) return '';
   const withIt = (tone === 'positive') === (pct > 0);
@@ -141,7 +131,8 @@ function headline(it, sym) {
   const e = sym && it.read ? it.read.find((x) => x.symbol === sym) : null;
   const t = e ? TONE[e.tone] : null;
   const title = it.link ? `<a href="${esc(it.link)}" target="_blank" rel="noopener noreferrer">${esc(it.title)}</a>` : `<span>${esc(it.title)}</span>`;
-  return `<li>${t ? `<span class="tdot ${t[1]}" title="${esc(t[0])}${e.strength ? ', ' + strengthWord(e.strength) : ''}" aria-label="${esc(t[0])}"></span>` : '<span class="tdot none" aria-hidden="true"></span>'}${title} <span class="note">${esc(it.source || '')}${it.source ? ' · ' : ''}${esc(fT.format(it.at))}</span></li>`;
+  const why = e ? `${t[0]}${e.strength ? ', ' + strengthWord(e.strength) : ''}${e.reason ? `: ${e.reason}` : ''}${e.words && e.words.length ? ` (from “${e.words.join('”, “')}”)` : ' (no rule matched)'}` : '';
+  return `<li>${t ? `<span class="tdot ${t[1]}" data-tip="${esc(why)}" aria-label="${esc(t[0])}"></span>` : '<span class="tdot none" aria-hidden="true"></span>'}${title} <span class="note">${esc(it.source || '')}${it.source ? ' · ' : ''}${esc(fT.format(it.at))}</span></li>`;
 }
 function renderStocks() {
   const d = N.data, list = $('#nw-list'), m = C.S.market;

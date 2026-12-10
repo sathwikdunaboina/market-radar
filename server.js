@@ -14,7 +14,6 @@ import { onMarket, alertsSince, notify } from './lib/bot.js';
 import { FlowBook } from './lib/flow.js';
 import { ChainRecorder, IvHistory, OptionSweep, FuturesBook, Participants, RiskWatch, Journal, RISK_KINDS, sessionDate } from './lib/desk.js';
 import { NewsDesk, parseFeedList, DEFAULT_FEEDS, DEFAULT_SEARCH } from './lib/news.js';
-import { ClaudeReader } from './lib/reader.js';
 import { istDateKey, istParts, marketStatus, resample, atmStats, atmIndex, yearsLeft } from './public/js/analytics.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -237,7 +236,7 @@ const participants = new Participants({ fetchDay: (d) => nseParticipantOi(d, env
 const risk = new RiskWatch({ file: dataFile('.risk-alerts.json', 'RISK_ALERTS_FILE'), getPositions: () => (up.ready ? up.positions() : null), spotOf, notify });
 const journal = new Journal(dataFile('.journal.json', 'JOURNAL_FILE'));
 
-// ---------- market news: RSS headlines matched to stocks, read by Claude when an Anthropic key is set ----------
+// ---------- market news: RSS headlines matched to stocks and read with word rules ----------
 // Every 10 minutes from 08:00 to 16:00 IST on weekdays, hourly otherwise. The day's big movers (2% or more) that no
 // feed has covered get a news search of their own.
 function bigMovers() {
@@ -253,7 +252,6 @@ const news = new NewsDesk({
   fetchText: (url) => getText(url),
   feeds: parseFeedList(env.NEWS_FEEDS || DEFAULT_FEEDS.join('\n')),
   names: stockNames, movers: bigMovers,
-  reader: new ClaudeReader({ env }),
   file: dataFile('.news.json', 'NEWS_FILE'),
   searchUrl: DEFAULT_SEARCH, searchMax: env.NEWS_SEARCH === 'off' ? 0 : 8,
   every: () => (newsHours() ? (+env.NEWS_MINUTES > 0 ? +env.NEWS_MINUTES : 10) : 60) * 60000,
