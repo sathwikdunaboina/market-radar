@@ -15,6 +15,7 @@
   <a class="brand" href="#home" aria-label="Market Radar home"><svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><circle cx="13" cy="13" r="11" fill="none" stroke="var(--accent)" stroke-width="2"/><circle cx="13" cy="13" r="6" fill="none" stroke="var(--accent)" stroke-width="1.5" opacity=".6"/><path d="M13 13 L21 6" stroke="var(--up)" stroke-width="2.5" stroke-linecap="round"/><circle cx="13" cy="13" r="2" fill="var(--ink)"/></svg><span>Market Radar</span></a>
   <nav class="tabs" id="tabs" aria-label="Views">
     <a href="#home" data-v="home"><svg class="ti" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7.5" height="7.5" rx="2"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="2"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="2"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="2"/></svg>Dashboard</a>
+    <a href="#star" data-v="star"><svg class="ti" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.2l2.7 5.5 6 .9-4.35 4.25 1.03 6L12 17.02 6.62 19.85l1.03-6L3.3 9.6l6-.9z" stroke-linejoin="round"/></svg>Star pick</a>
     <a href="#sectors" data-v="sectors"><svg class="ti" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2.5"/><path d="M3 13h9M12 3v18M12 9h9"/></svg>Sectors</a>
     <a href="#picks" data-v="picks"><svg class="ti" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/></svg>Index picks</a>
     <a href="#stocks" data-v="stocks"><svg class="ti" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3v4M7 17v4M17 6v3M17 15v4"/><rect x="4.5" y="7" width="5" height="10" rx="1.2"/><rect x="14.5" y="9" width="5" height="6" rx="1.2"/></svg>Stock picks</a>
@@ -110,6 +111,56 @@
     </div>
     <div class="ph lone"><h2>Sector tables</h2><span class="note" id="sec-q-note">Sorted by relative volume. Tap a column to sort, a row for the chart.</span><label class="find"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg><input type="search" id="sec-q" placeholder="Find a stock in every sector" aria-label="Find a stock in every sector" autocomplete="off" spellcheck="false"></label></div>
     <div class="cards" id="sec-cards"></div>
+  </section>
+
+  <section class="view" id="v-star" hidden>
+    <div class="head">
+      <div>
+        <h1 id="star-title">Star pick</h1>
+        <p class="sub">The stock picks the whole market also backs: Nifty 50 trending the same way with most of its stocks, the stock's own sector moving with it, heavy volume, an entry by 10:30 IST, and nothing in the futures, the option chain, the order book or today's news against it. At most three, best first. Checked every minute.</p>
+      </div>
+      <div class="figs" id="star-figs"></div>
+    </div>
+    <p class="star-warn" role="note"><b>Not a sure profit.</b> No screen can promise one. In the backtest, star picks won more often than the other stock picks, but about four in ten still lost, and on a day the market turned most of them lost together. Use the stop loss, size each trade so a full loss is affordable, and take one or two, not all of them.</p>
+    <div class="picks" id="star-cards"><div class="pk skel-card"></div><div class="pk skel-card"></div><div class="pk skel-card"></div></div>
+    <div class="panel">
+      <div class="ph"><h2>Today's star picks</h2><span class="note">Every star seen today in this browser, followed from its option chain once a minute while this screen is open. A quick touch of the stop or target between checks can be missed.</span></div>
+      <div id="star-log"></div>
+    </div>
+    <div class="panel">
+      <div class="ph"><h2>Other stock picks</h2><span class="note" id="star-miss-n"></span></div>
+      <div class="star-misses" id="star-miss"></div>
+    </div>
+    <div class="panel" id="star-bt" hidden>
+      <div class="ph"><h2>How star picks did</h2><span class="note" id="star-bt-n"></span></div>
+      <div class="figs" id="star-bt-figs"></div>
+      <p class="bt-say" id="star-bt-say"></p>
+      <p class="note bt-cap">Net result per trade after costs, % of the premium paid</p>
+      <div class="jr-groups bt-rows" id="star-bt-rows"></div>
+      <p class="note fine">The Stock picks backtest, with each trade marked a star or not by the market checks at its entry bar: Nifty 50's sentiment and breadth, the stock's sector and its volume as they stood then. The checks were chosen on these same weeks, so treat the result as optimistic. Futures and option OI, order books and news cannot be replayed, so the live checks are untested. Rerun with: node backtest.js --stocks --save</p>
+    </div>
+    <details class="panel pk-how">
+      <summary>How a star pick is chosen</summary>
+      <p>Every star starts as a stock pick: a strong F&amp;O mover whose 5-minute trend, VWAP and sector agree, with the best strike chosen from its option chain (see Stock picks). The stock pick then has to pass five market checks. Each one was kept because, replayed on every stock pick from 22 October to 9 December 2026, the trades that passed it did better than those that failed it in both halves of the period:</p>
+      <ul>
+        <li><b>Nifty 50 sentiment</b> at +20 or more for calls, −20 or less for puts. Stock picks taken against Nifty's trend lost money in both halves.</li>
+        <li><b>Nifty 50 breadth:</b> about 65% or more of the Nifty 50 stocks moving the trade's way.</li>
+        <li><b>The stock's sector</b> up 0.5% or more on average for calls, down 0.5% or more for puts.</li>
+        <li><b>Volume</b> at least 1.5 times usual for the time of day.</li>
+        <li><b>Entry by 10:30 IST.</b> Stock picks can appear until 11:00; the later ones did worse.</li>
+      </ul>
+      <p>Then five live checks that cannot be backtested, because past values are not freely available. A star needs none of them against it; one that is flat or not loaded does not count either way:</p>
+      <ul>
+        <li><b>Futures build-up:</b> long build-up or short covering for calls, short build-up or long unwinding for puts (Order flow screen).</li>
+        <li><b>The option's own build-up:</b> its premium falling while the trade says buy counts against.</li>
+        <li><b>OI shift near the money:</b> call writers adding faster than put writers counts against calls, and the reverse against puts.</li>
+        <li><b>Today's news:</b> a negative reading counts against calls, a positive one against puts (News screen).</li>
+        <li><b>Bids against offers:</b> 1.2 times more offers than bids counts against calls, and the reverse against puts.</li>
+      </ul>
+      <p>Stars are ranked by a star score out of 100: half is the option's own pick score, the rest is how strongly Nifty, its breadth, the sector, the volume and the live checks lean the trade's way. The stop loss, target, profit lock and 15:15 exit are the stock pick's own.</p>
+      <p><b>What the backtest does not show.</b> Premiums are modelled, not real past prices; stock options often have wide spreads. The checks were picked on the same seven weeks they were tested on, a rising market for most of it, so calls looked much better than puts. Stars cluster on strong days and fail together when the market reverses. Index options get no star: no extra check improved the index picks in both halves.</p>
+    </details>
+    <p class="note fine">A mechanical screen for research, not investment advice, and not a promise of profit. Option buyers can lose the whole premium quickly. Check the live price, the spread and your own risk before any trade. Market Radar only reads data; it never places orders.</p>
   </section>
 
   <section class="view" id="v-picks" hidden>
@@ -627,6 +678,7 @@
       <dt>Index picks</dt><dd>Index options scored out of 100 for trend strength, OI shift, the option's own build-up, liquidity, delta, room to the next OI wall and IV. Nifty 50 by default. The full rules are on the Index picks screen.</dd>
       <dt>Order flow</dt><dd>Every F&amp;O stock's session at once: a fan of intraday moves, volume by price with an estimated buy and sell split, order-block zones, futures build-up and a flow score out of 100. The full method is on the Order flow screen.</dd>
       <dt>Stock picks</dt><dd>The same rules applied to options on F&amp;O stocks, after a shortlist of the day's strongest F&amp;O movers. One strike per stock; new entries until 11:00 IST. Backtested on stocks with modelled premiums: the screen shows how the rules did.</dd>
+      <dt>Star pick</dt><dd>A stock pick that the market also backs: Nifty 50 sentiment ±20 or more and about 65% of its stocks the trade's way, the sector 0.5% the same way, volume 1.5× usual, entry by 10:30 IST, and no live check (futures, option OI, news, order book) against it. Better odds in the backtest, not a sure profit: about four in ten lost.</dd>
       <dt>Index movers</dt><dd>Index points each member added or took away today: the index's previous close × the stock's weight × its % move. Weights are fitted each day to the last 90 daily moves of the index and its members, starting from the weights in universe.json.</dd>
       <dt>Stocks in the news</dt><dd>Stocks named in headlines since the previous session's close. Word rules read each headline for direction (positive, negative or neutral), strength (minor, notable, major) and a short reason.</dd>
       <dt>Trend ribbon</dt><dd>EMA of close with a trailing stop at an ATR(10) multiple. It only moves in the trend's direction; a close through it reverses the trend.</dd>

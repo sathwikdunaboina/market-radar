@@ -1102,3 +1102,55 @@ export function newsSummary(items) {
   }).sort((a, b) => Math.abs(b.score) - Math.abs(a.score) || b.n - a.n || b.at - a.at);
 }
 
+
+// ---------- star pick ----------
+// A Stock pick becomes a star pick when the market around it agrees too. Each check was chosen by replaying every Stock
+// pick from 22 Oct to 9 Dec 2026 (node backtest.js --stocks) and keeping the ones that separated winners from losers
+// in both halves of the period; see README. None of this makes a trade safe: star picks lost about four times in ten.
+//   nifty: Nifty 50's sentiment at least this far the trade's way      breadth: Nifty 50 members up minus down, as a
+//   share of those moving, at least this far the trade's way (0.3: about 65% moving with the trade)
+//   sector: the stock's sector average % move at least this far the trade's way
+//   rvol: the stock's volume against usual for the time of day           entryTo: the last IST minute for a star
+export const STAR_RULES = { nifty: 20, breadth: 0.3, sector: 0.5, rvol: 1.5, entryTo: 10 * 60 + 30 };
+const hhmmOf = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+// The checks the backtest can replay. x: {dir, niftyScore, niftyBreadth (−1..1), sectorAvg (%), rvol, minute (IST)}.
+// A missing number fails its check.
+export function starChecks(x, rules = STAR_RULES) {
+  const d = x.dir, ok = (v, min) => Number.isFinite(v) && v >= min;
+  const share = Number.isFinite(x.niftyBreadth) ? Math.round(((1 + d * x.niftyBreadth) / 2) * 100) : NaN;
+  const checks = [
+    { key: 'nifty', label: `Nifty 50 sentiment ${d > 0 ? '+' : '−'}${rules.nifty} or more ${d > 0 ? 'up' : 'down'}`, ok: ok(d * x.niftyScore, rules.nifty), detail: Number.isFinite(x.niftyScore) ? signed(x.niftyScore) : 'n/a' },
+    { key: 'breadth', label: `${Math.round(((1 + rules.breadth) / 2) * 100)}%+ of Nifty 50 stocks ${d > 0 ? 'rising' : 'falling'}`, ok: ok(d * x.niftyBreadth, rules.breadth), detail: Number.isFinite(share) ? `${share}%` : 'n/a' },
+    { key: 'sector', label: `Its sector ${d > 0 ? 'up' : 'down'} ${rules.sector}% or more`, ok: ok(d * x.sectorAvg, rules.sector), detail: Number.isFinite(x.sectorAvg) ? pctStr(x.sectorAvg) : 'n/a' },
+    { key: 'rvol', label: `Volume ${rules.rvol}× usual or more`, ok: ok(x.rvol, rules.rvol), detail: Number.isFinite(x.rvol) ? `${x.rvol.toFixed(1)}×` : 'n/a' },
+    { key: 'time', label: `Entry by ${hhmmOf(rules.entryTo)} IST`, ok: Number.isFinite(x.minute) && x.minute <= rules.entryTo, detail: Number.isFinite(x.minute) ? hhmmOf(x.minute) : 'n/a' },
+  ];
+  return { checks, pass: checks.every((c) => c.ok), passed: checks.filter((c) => c.ok).length };
+}
+// Live checks the backtest cannot replay (past OI, order books and news are not freely available), so a star needs
+// none of them against it; one that is unknown does not count. x: {dir, fut: futures build-up {dir, label} or null,
+// optFlow: the option's own build-up fit (optionPicks parts.flow: 1 long build-up ... 0 short build-up, 0.5 unknown),
+// shift: OI shift near the money (parts.shiftFit, 0..1), news: the stock's news tone or null, book: bids ÷ offers}.
+export function starConfirms(x) {
+  const d = x.dir, st = (v) => (v == null ? 'na' : v ? 'ok' : 'no');
+  const fut = x.fut ? x.fut.dir === d : null;
+  const opt = Number.isFinite(x.optFlow) && x.optFlow !== 0.5 ? x.optFlow >= 0.8 ? true : x.optFlow <= 0.3 ? false : null : null;
+  const shift = Number.isFinite(x.shift) ? (x.shift >= 0.6 ? true : x.shift <= 0.4 ? false : null) : null;
+  const news = x.news === 'positive' ? d > 0 : x.news === 'negative' ? d < 0 : null;
+  const book = Number.isFinite(x.book) && x.book > 0 ? (d * Math.log(x.book) >= Math.log(1.2) ? true : d * Math.log(x.book) <= -Math.log(1.2) ? false : null) : null;
+  const list = [
+    { key: 'fut', label: 'Futures build-up', state: st(fut), detail: x.fut ? x.fut.label : 'flat or not loaded' },
+    { key: 'opt', label: "The option's own build-up", state: st(opt), detail: opt == null ? 'flat or unknown' : opt ? 'premium rising' : 'premium falling' },
+    { key: 'shift', label: 'OI shift near the money', state: st(shift), detail: shift == null ? 'mixed or unknown' : shift === (d > 0) ? 'put OI building faster' : 'call OI building faster' },
+    { key: 'news', label: "Today's news", state: st(news), detail: x.news ? `${x.news} reading` : 'no headline' },
+    { key: 'book', label: 'Bids against offers', state: st(book), detail: Number.isFinite(x.book) && x.book > 0 ? (x.book >= 1 ? `bids ${x.book.toFixed(2)}×` : `offers ${(1 / x.book).toFixed(2)}×`) : 'not loaded' },
+  ];
+  return { list, against: list.filter((c) => c.state === 'no').length, agree: list.filter((c) => c.state === 'ok').length, known: list.filter((c) => c.state !== 'na').length };
+}
+// Ranks star picks (it decides the order, not whether a pick is a star): half the option's own pick score, the rest
+// from how strongly the market, sector, volume and the live checks lean the trade's way. Out of 100.
+export function starScore(q, x, conf) {
+  const d = q.dir, f = (v, full) => (Number.isFinite(v) ? Math.max(0, Math.min(1, v / full)) : 0);
+  const live = conf && conf.known ? conf.agree / conf.known : 0.5;
+  return Math.round(0.5 * q.score + 15 * f(d * x.niftyScore, 60) + 10 * f(d * x.niftyBreadth, 0.6) + 10 * f(d * x.sectorAvg, 1.5) + 5 * f(x.rvol, 3) + 10 * live);
+}

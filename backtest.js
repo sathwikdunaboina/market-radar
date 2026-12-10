@@ -5,12 +5,13 @@
 //   node backtest.js --data candles.json      download once into that file, then reuse it
 //   node backtest.js --rules original         the rules before tuning (also: --min-score 40 --confirm 2 ...)
 //   node backtest.js --stocks                 the Stock picks screen instead, on every F&O stock (--save writes
-//                                             public/backtest-stocks.json, which the Stock picks screen shows)
+//                                             public/backtest-stocks.json, which the Stock picks and Star pick
+//                                             screens show)
 // See lib/backtest.js for what is replayed exactly and what is approximated.
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { yahooChart, mapLimit } from './lib/providers.js';
 import { EXPIRY_RULES, DEFAULTS, ORIGINAL_RULES, STOCK_COST, prepare, runAll, prepareStocks, runStocks, summarize } from './lib/backtest.js';
-import { istDateKey, istParts, marketStatus, PICK_RULES, STOCK_RULES, STOCK_PICK_RULES } from './public/js/analytics.js';
+import { istDateKey, istParts, marketStatus, PICK_RULES, STOCK_RULES, STOCK_PICK_RULES, STAR_RULES } from './public/js/analytics.js';
 
 const argv = process.argv.slice(2), arg = (name, dflt) => { const i = argv.indexOf('--' + name); return i >= 0 ? argv[i + 1] : dflt; };
 const universe = JSON.parse(readFileSync(process.env.UNIVERSE_FILE || new URL('./public/universe.json', import.meta.url)));
@@ -127,6 +128,12 @@ function stocksReport() {
     row('Calls', trades.filter((x) => x.dir > 0)), row('Puts', trades.filter((x) => x.dir < 0)), row('All', trades),
     ...bySlot.map(([label, t]) => row('Entry ' + label, t)), ...halves.map(([label, t]) => row(label, t)),
     ...(wide ? [row(`Entries to ${hm(PICK_RULES.entryTo)} instead`, wide)] : [])]));
+  // Star pick: the trades that passed its checks at entry, against the rest (see starChecks in analytics.js).
+  const star = trades.filter((x) => x.star), starDays = new Set(star.map((x) => x.day)).size;
+  console.log(`\nStar pick: stock picks with Nifty 50 sentiment ±${STAR_RULES.nifty} and ${Math.round(((1 + STAR_RULES.breadth) / 2) * 100)}% of its stocks the trade's way, the sector ${STAR_RULES.sector}% the same way, volume ${STAR_RULES.rvol}× and entry by ${hm(STAR_RULES.entryTo)}. On ${starDays} of ${prep.tested.length} sessions.`);
+  console.log(table([['', 'Trades', 'Wins', 'Win rate', 'Net win rate', 'Avg win', 'Avg loss', 'Net per trade', 'Profit factor', 'Target/lock/stop/time'],
+    row('Star picks', star), row('Not star', trades.filter((x) => !x.star)), row('Star calls', star.filter((x) => x.dir > 0)), row('Star puts', star.filter((x) => x.dir < 0)),
+    ...halves.map(([label, t]) => row('Star ' + label, t.filter((x) => x.star)))]));
   const secs = Object.entries(trades.reduce((a, x) => ((a[x.sector] ||= []).push(x), a), {})).filter(([, t]) => t.length >= 5).sort((a, b) => b[1].length - a[1].length);
   if (secs.length) console.log('\nBy sector, five trades or more:\n' + table([['', 'Trades', 'Wins', 'Win rate', 'Net win rate', 'Avg win', 'Avg loss', 'Net per trade', 'Profit factor', 'Target/lock/stop/time'], ...secs.map(([n, t]) => row(n, t))]));
   console.log('\nWin rate: exit premium above entry. Net: after costs. Avg win, avg loss and net per trade are % of the premium paid. Lock: closed at the moved-up stop.');
@@ -141,9 +148,16 @@ function stocksReport() {
       all: brief(trades), calls: brief(trades.filter((x) => x.dir > 0)), puts: brief(trades.filter((x) => x.dir < 0)),
       halves: halves.map(([label, t]) => ({ label, ...brief(t) })),
       cutoffs: wide ? [{ label: hm(rules.entryTo), rule: true, ...brief(trades) }, { label: hm(PICK_RULES.entryTo), rule: false, ...brief(wide) }] : [],
+      star: {
+        rules: STAR_RULES, days: starDays, ...brief(star), notStar: brief(trades.filter((x) => !x.star)),
+        calls: brief(star.filter((x) => x.dir > 0)), puts: brief(star.filter((x) => x.dir < 0)),
+        halves: halves.map(([label, t]) => ({ label, ...brief(t.filter((x) => x.star)) })),
+        // the day star picks lost the most in total: they come in clusters and fail together
+        worstDay: (() => { const by = {}; for (const x of star) (by[x.day] ||= []).push(x); const w = Object.entries(by).map(([day, l]) => ({ day, trades: l.length, netWins: l.filter((x) => x.netWin).length, total: l.reduce((a, x) => a + x.netPct, 0) })).sort((a, b) => a.total - b.total)[0]; return w ? { day: w.day, trades: w.trades, netWins: w.netWins, perTrade: r1(w.total / w.trades) } : null; })(),
+      },
     };
     const dest = arg('save-to', new URL('./public/backtest-stocks.json', import.meta.url));
     writeFileSync(dest, JSON.stringify(out, null, 1) + '\n');
-    console.log(`Summary saved to ${dest instanceof URL ? 'public/backtest-stocks.json' : dest}, which the Stock picks screen shows.`);
+    console.log(`Summary saved to ${dest instanceof URL ? 'public/backtest-stocks.json' : dest}, which the Stock picks and Star pick screens show.`);
   }
 }

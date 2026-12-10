@@ -4,15 +4,17 @@ import { CandleChart, FanChart, gaugeSVG, sparkSVG, areaSpark, SPARKS } from './
 import { simMinute } from './demo.js';
 import { initDesk, VIEW_GROUP, DESK_VIEWS, markSubnav } from './desk.js';
 import { initNews } from './news.js';
+import { initStar } from './star.js';
 
 import { $, $$, esc, fT, fTS, fD, fDT, cls, P, F, inr, fig, fExp, qty, srcName, srcTag } from './ui.js';
 const crore = (x) => (x >= 1e7 ? '₹' + (x / 1e7).toLocaleString('en-IN', { maximumFractionDigits: x >= 1e9 ? 0 : 1 }) + ' Cr' : '₹' + (x / 1e5).toFixed(1) + ' L');
 // Broad lists (Nifty 50, F&O, ...) overlap the industry sectors; a stock's home sector is its first industry one.
 const isBroad = A.isBroadSector;
 const fnoList = () => new Set((U.sectors.find((s) => s.fno) || { stocks: [] }).stocks);
-const VIEWS = ['home', 'sectors', 'picks', 'stocks', 'news', 'flow', 'sentiment', 'swing', 'chain', ...DESK_VIEWS];
+const VIEWS = ['home', 'star', 'sectors', 'picks', 'stocks', 'news', 'flow', 'sentiment', 'swing', 'chain', ...DESK_VIEWS];
 let desk; // the F&O desk screens (desk.js)
 let news; // the News screen (news.js)
+let star; // the Star pick screen (star.js)
 
 function heat(p) {
   const t = Math.max(-1, Math.min(1, p / 3)), k = Math.abs(t) ** 0.75;
@@ -49,6 +51,7 @@ async function boot() {
   buildStatic();
   desk = initDesk({ S, U, showChain, openModal, toast, pushAlert, fnoList });
   news = initNews({ S, U, openModal });
+  star = initStar({ S, U, primary, news, refreshPicks, refreshStockPicks, refreshFlow, pickCards, emptyPicks, showChain, openModal, simulated });
   window.addEventListener('hashchange', route);
   route();
   refreshIntra();
@@ -244,6 +247,7 @@ function route() {
 function refreshView(fromTick = false) {
   if (DESK_VIEWS.includes(S.view)) return desk.refresh(S.view, fromTick);
   if (S.view === 'home') return refreshHome();
+  if (S.view === 'star') { star.render(); return star.refresh(); }
   if (S.view === 'picks') return refreshPicks();
   if (S.view === 'stocks') { showStockBacktest(); return refreshStockPicks(); }
   if (S.view === 'news') { news.render(); return news.refresh(); }
@@ -271,6 +275,7 @@ const refreshMarket = once('market', async () => {
   if (S.view === 'stocks' && S.spicks) renderStockPicks();
   if (S.view === 'flow' && S.flowRaw) { buildFlow(); renderFlow(); }
   if (S.view === 'news') news.render();
+  if (S.view === 'star') star.update();
   if (S.view === 'home') renderHome();
 });
 
@@ -767,6 +772,7 @@ const refreshPicks = once('picks', async () => {
   S.picks = { at: Date.now(), inputs, rules: R, ...A.optionPicks(inputs) };
   trackSince(S.pickSince, S.picks.indices);
   if (S.view === 'picks') renderPicks();
+  if (S.view === 'star') star.update();
   if (S.view === 'home') renderHome();
 });
 // Stock picks: rank every F&O stock on today's bar, then give the strongest (and any pinned) the full check.
@@ -781,6 +787,7 @@ const refreshStockPicks = once('spicks', async () => {
   S.spicks = { at: Date.now(), short, pins, fno: fno.size, inputs, rules: SRULES, ...A.optionPicks(inputs, { max: SR.max, perIndex: SR.perStock, rules: SRULES }) };
   trackSince(S.stockSince, S.spicks.indices);
   if (S.view === 'stocks') renderStockPicks();
+  if (S.view === 'star') star.update();
   if (S.view === 'home') renderHome();
 });
 const rerunStockPicks = () => { if (S.busy.spicks) setTimeout(rerunStockPicks, 400); else refreshStockPicks(); };
@@ -846,8 +853,9 @@ function scoreBar(q) {
 }
 const sideWord = (dir, n) => (dir > 0 ? (n > 1 ? 'calls' : 'call') : (n > 1 ? 'puts' : 'put'));
 
-// Pick cards, shared by Index picks and Stock picks. since: when each index or stock first qualified that way.
-function pickCards(picks, since) {
+// Pick cards, shared by Index picks, Stock picks and Star pick. since: when each index or stock first qualified that
+// way. extra(q): more on the card, above its score (Star pick: the star score and its checks).
+function pickCards(picks, since, extra = () => '') {
   return picks.map((q, i) => {
     const call = q.dir > 0, name = chainName(q.id), prev = q.ltpChg != null ? q.ltp - q.ltpChg : NaN, lk = q.lock, t0 = !simulated() && since[`${q.id}:${q.side}`];
     const lv = (x) => F(x, q.spot >= 1000 ? 0 : 2); // index levels in points, stock prices to the paisa
@@ -856,7 +864,7 @@ function pickCards(picks, since) {
       <div class="pk-px"><span class="fig-v">${esc(inr(q.ltp))}</span><span class="num ${cls(q.ltpChg)}">${esc(chg2(q.ltpChg))}${prev > 0 ? ` (${esc(P((q.ltpChg / prev) * 100))})` : ''}</span><span class="rr" data-tip="Reward to risk: the gain at the target against the loss at the stop">R:R <b>${esc(rr(q))}</b></span></div>
       ${ladder(q)}
       <p class="note">Also exit if ${esc(name)} ${call ? 'falls below' : 'rises above'} ${esc(lv(q.idxStop))}. Its target is ${esc(lv(q.idxTarget))}; now ${esc(lv(q.spot))}.${lk ? ` Once it reaches ${esc(lv(lk.idx))} (option about ${esc(inr(lk.at))}), move the stop up to ${esc(inr(lk.sl))} (${esc(name)} ${esc(lv(lk.idxStop))}).` : ''} Close by ${esc(hhmm(R.exitAt))} if neither is hit.${q.lot ? ` One lot of ${esc(q.lot.toLocaleString('en-IN'))} costs about ₹${esc(Math.round(q.ltp * q.lot).toLocaleString('en-IN'))}.` : ''}</p>
-      <div class="pk-sc"><div class="pk-sch"><span>Score <b>${q.score}</b> / 100</span><span class="note">delta ${q.delta.toFixed(2)}${q.iv ? ` · IV ${q.iv.toFixed(1)}%` : ''}</span></div>${scoreBar(q)}</div>
+      ${extra(q)}<div class="pk-sc"><div class="pk-sch"><span>Score <b>${q.score}</b> / 100</span><span class="note">delta ${q.delta.toFixed(2)}${q.iv ? ` · IV ${q.iv.toFixed(1)}%` : ''}</span></div>${scoreBar(q)}</div>
       <ul class="pk-why">${q.why.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>
       <button class="btn" data-chain="${esc(q.id)}" data-exp="${esc(q.expiry)}">Open option chain</button>
     </article>`;
@@ -985,6 +993,7 @@ const refreshFlow = once('flow', async () => {
   S.flowRaw = await getFlow(!S.market || S.market.source === 'demo');
   buildFlow();
   if (S.view === 'flow') renderFlow();
+  if (S.view === 'star') star.update();
   // While the server is still fetching candles for every stock, check back sooner than the usual minute.
   if (S.flowRaw.source !== 'demo' && S.flowRaw.covered < S.flowRaw.total) setTimeout(() => { if (S.view === 'flow') refreshFlow(); }, 5000);
 });

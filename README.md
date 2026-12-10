@@ -5,6 +5,7 @@ A self-hosted scanner for the Indian stock market (NSE, plus the Sensex), in the
 | Screen | What you get |
 |---|---|
 | **Dashboard** | The home screen, with the market at a glance. Cards for Nifty 50, Bank Nifty, Fin Nifty, Sensex and India VIX show the price, the day's change, an intraday chart against the previous close (hover for the price at any time), the day range and each index's sentiment. Below them: advancers against decliners with a histogram of how far stocks moved, the current Index picks and Stock picks (or how close each index and top mover is to one), a tile per sector coloured by its move, top gainers, top losers and unusual volume with 20-day sparklines, and the latest swing signals. Tap an index for its sentiment, a sector for its table, a stock for its chart. |
+| **Star pick** | The strictest screen: the stock picks that the whole market also backs, at most three, ranked. A Stock pick becomes a star only when Nifty 50's sentiment is ±20 or more the trade's way, about 65% or more of the Nifty 50 stocks move the same way, the stock's own sector is up (or down) 0.5% or more, its volume is at least 1.5 times usual, it is 10:30 IST or earlier, and none of the live checks is against it: futures build-up, the option's own build-up, the OI shift near the money, today's news reading and bids against offers. Each star card shows the option, stop loss, target and profit lock from Stock picks, a star score out of 100 and every check ticked or crossed. The screen also lists today's stars (followed from the option chain once a minute), what each other stock pick is missing, and how star picks did in the backtest. **It does not promise a profit**: in the backtest star picks won 57.5% of trades after costs against 46.8% for the other stock picks, so about four in ten still lost. See [Star pick](#star-pick). |
 | **Sectors** | Heatmap of ~240 NSE stocks, including every F&O stock, grouped into 22 sectors (tile size = turnover or size of move, colour = % change). Switch the heatmap to **F&O only** to see just the F&O stocks, each once in its sector. Also a sector strength ranking, most active stocks, and a sortable table per sector with LTP, % change, relative volume (RVol) and a signal arrow; the **F&O** table lists all F&O stocks and comes first. One search box finds a stock in every table at once. Tap any stock for its daily chart. |
 | **Index picks** | The best index options to buy right now, recalculated every minute. Nifty 50 by default, with up to four of its strikes; choose Bank Nifty, Fin Nifty or Sensex the same way, or **All indices** for the best four across them (at most two per index). The choice is remembered. An index gets a pick when its 5-minute sentiment score holds beyond ±40 for two bars in a row and its trend ribbon, price against its session average and member breadth all agree (calls up, puts down). New entries from 09:45 to 13:30 IST; outside those hours picks show as **Watch**. Strikes from two in the money to three out of the money are scored out of 100 for trend strength, the OI shift near the money, the option's own build-up (price and OI), liquidity, delta, room to the next OI wall and IV. Each pick shows the last price, a bar from stop loss to target with the price now and the profit-lock step, the score broken into its seven parts, a stop loss and a target (set on the index from the trend ribbon or ATR, carried to the premium by delta), when to move the stop into profit, reward to risk, the cost of one lot (with Upstox), when it appeared and the reasons. Contracts expiring today or tomorrow are skipped for the next expiry. A card per index ticks off every check (option chain, enough bars, sentiment beyond ±40, held for two bars, trend ribbon, VWAP and breadth agreeing, entry hours), so you can see what an index is waiting for. A rule-based screen, not advice. |
 | **Stock picks** | The same picks for options on F&O stocks such as Tata Steel, Tata Motors, Adani Enterprises and Reliance, on their own tab. Checking every F&O stock's option chain each minute would take hundreds of requests, so the day's F&O movers (0.5% or more) are first ranked by the size of the move, where they trade in the day's range, volume against usual, their side of the 20-day EMA and their sector's move. The top ten, plus up to eight stocks you pin, then go through the Index picks checks on their own 5-minute candles (sector breadth stands in for member breadth) and strike scoring, one strike per stock, top six shown. New stock entries stop at 11:00 IST, earlier than the 13:30 for indices, because later stock picks lost money in the backtest. Stops and targets are set on the stock's price. Each shortlisted stock gets a card with its checks and why it was shortlisted. The rules were tuned on index options; a panel on the screen shows how they did when **backtested on every F&O stock** (see [Backtest the Stock picks](#backtest-the-stock-picks)). Stock options are less liquid and react to company news. |
@@ -18,7 +19,7 @@ A self-hosted scanner for the Indian stock market (NSE, plus the Sensex), in the
 | **Options: OI & futures** | Change in open interest by strike since yesterday, since the open, over the last hour or the last 15 minutes; the put-call ratio and call and put OI through the session; gamma levels by strike with the flip level and the call and put walls; the expiry week (straddle, max pain, and each futures contract's basis, cost of carry and rollover); FII, Pro and Client positioning in index futures from NSE's participant-wise open interest; stock futures OI spurts by build-up; and unusual options activity across every F&O stock's chain (tap one for its chain). |
 | **Positions** | Today's Upstox positions, read only: live P&L, IV, delta and theta per position and in total, a payoff chart per underlying, and a button that opens them in the strategy builder. **Risk alerts**: a P&L floor or target for the day, or a price level on an index or stock, sent once to Telegram and the alerts panel when hit. Market Radar never places, changes or cancels an order. |
 | **Positions: Journal** | Log trades with their setup, side, quantity, entry, exit, fees and notes, or import today's closed Upstox positions. Net P&L, win rate, profit factor, expectancy and maximum drawdown, an equity curve, and what works by setup, weekday or hour; filter by period or setup and export to CSV. Kept in a file next to the server (or in the browser without one). |
-| **Backtest** | `node backtest.js` replays the Index picks rules on up to seven weeks of 5-minute index candles and reports the win rate, return per trade and profit factor, for the current rules or any variation; `node backtest.js --stocks` does the same for Stock picks on every F&O stock (see below). |
+| **Backtest** | `node backtest.js` replays the Index picks rules on up to seven weeks of 5-minute index candles and reports the win rate, return per trade and profit factor, for the current rules or any variation; `node backtest.js --stocks` does the same for Stock picks on every F&O stock and marks which trades were star picks (see below). |
 | **Alert bot** | New 10-day and 50-day breakouts and reversals, and your risk alerts, appear in the alerts panel, as browser notifications, and optionally in Telegram. |
 
 No dependencies: just Node.js 18 or newer (22 or newer for Upstox tick streaming). Nothing to install and no paid services.
@@ -207,7 +208,7 @@ node backtest.js --stocks --data stocks.json --save   # download once, replay, a
 node backtest.js --stocks --data stocks.json --end 11:00 --from 2026-11-15
 ```
 
-It downloads 5-minute and daily candles from Yahoo Finance for every stock in `universe.json`, Nifty and India VIX (about 480 requests, under a minute), then replays the Stock picks screen at every 5-minute close of every session it can (complete sessions only): each stock's snapshot and the sector averages as the screen computes them, the shortlist of the top ten F&O movers, the sentiment on each shortlisted stock's own candles with its home sector's breadth, the pick rules, the entry hours and the stop, target and profit-lock rules. Each new pick is bought, one trade per stock at a time. `--save` writes the summary to `public/backtest-stocks.json`, which the Stock picks screen shows.
+It downloads 5-minute and daily candles from Yahoo Finance for every stock in `universe.json`, Nifty and India VIX (about 480 requests, under a minute), then replays the Stock picks screen at every 5-minute close of every session it can (complete sessions only): each stock's snapshot and the sector averages as the screen computes them, the shortlist of the top ten F&O movers, the sentiment on each shortlisted stock's own candles with its home sector's breadth, the pick rules, the entry hours and the stop, target and profit-lock rules. Each new pick is bought, one trade per stock at a time, and marked a star or not by the [Star pick](#star-pick) market checks at its entry bar. `--save` writes the summary to `public/backtest-stocks.json`, which the Stock picks and Star pick screens show.
 
 It takes the index backtest's rule flags (except `--policy`), plus `--shortlist 10`, `--max 6` (picks shown at a time) and `--min-move 0.5`. `--cost` defaults to 1.5% of the premium per side, twice the index figure, because stock option spreads are wider.
 
@@ -217,22 +218,60 @@ Results, 22 October to 9 December 2026 (33 sessions, 212 F&O stocks). The screen
 
 | Entries 09:45 to 13:30 | Trades | Won after costs | Per trade after costs | Profit factor |
 |---|---|---|---|---|
-| All | 915 | 46.9% | −0.4% | 0.96 |
-| Entered 09:45 to 10:59 | 544 | 50.4% | +1.9% | 1.19 |
-| Entered 11:00 to 12:14 | 202 | 39.6% | −4.2% | 0.56 |
-| Entered 12:15 to 13:30 | 169 | 44.4% | −2.9% | 0.65 |
+| All | 915 | 46.6% | −0.4% | 0.95 |
+| Entered 09:45 to 10:59 | 545 | 50.3% | +1.7% | 1.17 |
+| Entered 11:00 to 12:14 | 200 | 38.5% | −4.1% | 0.57 |
+| Entered 12:15 to 13:30 | 170 | 44.1% | −2.9% | 0.65 |
 
-Picks taken after 11:00 lost money in both halves of the period (22 October to 16 November: −5.3% and −2.6% a trade for the two later slots; 17 November to 9 December: −3.1% and −3.2%), while earlier ones did −0.1% and +4.1%. So Stock picks now stop new entries at 11:00 (`STOCK_RULES.entryTo` in `public/js/analytics.js`); `node backtest.js --stocks` uses that by default:
+Picks taken after 11:00 lost money in both halves of the period (22 October to 16 November: −5.3% and −2.4% a trade for the two later slots; 17 November to 9 December: −2.9% and −3.3%), while earlier ones did −0.2% and +3.9%. So Stock picks now stop new entries at 11:00 (`STOCK_RULES.entryTo` in `public/js/analytics.js`); `node backtest.js --stocks` uses that by default:
 
 | Entries 09:45 to 11:00 (the rule) | Trades | Won after costs | Per trade after costs | Profit factor |
 |---|---|---|---|---|
-| All | 557 | 49.7% | +1.6% | 1.16 |
-| Calls | 382 | 52.9% | +3.0% | 1.33 |
-| Puts | 175 | 42.9% | −1.5% | 0.87 |
-| 22 Oct – 16 Nov | 298 | 47.3% | −0.3% | 0.97 |
-| 17 Nov – 9 Dec | 259 | 52.5% | +3.8% | 1.43 |
+| All | 558 | 49.6% | +1.4% | 1.14 |
+| Calls | 382 | 52.9% | +2.8% | 1.31 |
+| Puts | 176 | 42.6% | −1.7% | 0.85 |
+| 22 Oct – 16 Nov | 299 | 47.2% | −0.5% | 0.96 |
+| 17 Nov – 9 Dec | 259 | 52.5% | +3.6% | 1.40 |
 
-The cut-off was chosen on these same weeks, so these figures flatter it, and the first half alone was about break-even. Calls beat puts here, which may only reflect the market's direction in these weeks. Rerun the backtest every few weeks (`node backtest.js --stocks --save` also updates the panel on the Stock picks screen) and paper-trade before trusting stock picks with money.
+The cut-off was chosen on these same weeks, so these figures flatter it, and the first half alone was about break-even. Calls beat puts here, which may only reflect the market's direction in these weeks. Rerun the backtest every few weeks (`node backtest.js --stocks --save` also updates the panels on the Stock picks and Star pick screens) and paper-trade before trusting stock picks with money.
+
+## Star pick
+
+No screen can pick options that are sure to make money, and this one does not claim to. Star pick is the strictest filter Market Radar has: it keeps only the stock picks that the rest of the market also backs, because in the backtest those won more often. It still loses: about four star picks in ten lost money after costs.
+
+**How a star is chosen.** Every star starts as a Stock pick (strong F&O mover, trend, VWAP and sector agreeing, best strike from the option chain, within 09:45 to 11:00 IST). It must then pass five market checks, each kept because the stock picks that passed it did better than those that failed it in both halves of the backtest period (`STAR_RULES` and `starChecks` in `public/js/analytics.js`):
+
+| Check | A star needs |
+|---|---|
+| Nifty 50 sentiment | +20 or more for a call, −20 or less for a put (the Index sentiment score on Nifty's 5-minute candles) |
+| Nifty 50 breadth | (up − down) ÷ (up + down) of the Nifty 50 stocks at least 0.3 the trade's way: about 65% of them moving with it |
+| The stock's sector | its average move 0.5% or more the trade's way |
+| Volume | at least 1.5 times usual for the time of day |
+| Time | 10:30 IST or earlier |
+
+Then five live checks that cannot be backtested, because past futures OI, option chains, order books and news are not freely available. A star needs none of them against it; one that is flat or not loaded counts neither way (`starConfirms`): the futures build-up (Order flow), the option's own price and OI build-up, the OI shift near the money, today's news reading for the stock (News) and bids against offers (1.2 times either way). Stars are ranked by a star score out of 100, half the option's own pick score and half how strongly Nifty, its breadth, the sector, volume and the live checks lean the trade's way, and the top three are shown. Stop loss, target, profit lock and the 15:15 exit are the Stock pick's own.
+
+**How star picks did.** `node backtest.js --stocks` marks each replayed stock pick a star or not by the five market checks at its entry bar. On the same 22 October to 9 December 2026 data as above:
+
+| Group | Trades | Won after costs | Per trade after costs | Profit factor |
+|---|---|---|---|---|
+| Star picks | 146 | 57.5% | +4.2% | 1.47 |
+| The other stock picks | 412 | 46.8% | +0.4% | 1.04 |
+| Star calls | 103 | 61.2% | +7.6% | 2.19 |
+| Star puts | 43 | 48.8% | −3.9% | 0.74 |
+| Stars, 22 Oct – 16 Nov | 108 | 55.6% | +2.9% | 1.27 |
+| Stars, 17 Nov – 9 Dec | 38 | 63.2% | +8.1% | 2.83 |
+
+Read these with care:
+
+- **Chosen on the same weeks they are tested on.** The checks and their levels were picked by looking at these 33 sessions, so the figures flatter them. A few weeks is a small sample.
+- **Stars come in clusters and fail together.** They appeared on 18 of the 33 days, up to 24 in a day. On 22 October 8 stars came up and 1 won (−25% a trade). Take one or two, not every star on the screen.
+- **Calls carried the result.** Star puts lost money; most of these weeks the market rose, so this may not hold in a falling market.
+- **Premiums are modelled**, not real past prices, and stock options often have wide spreads.
+- **The live checks are untested.** They only remove picks; whether that helps is unknown.
+- **No index options.** Several extra checks were tried on the Index picks backtest; none improved them in both halves, so index options are never starred.
+
+The screen also keeps today's stars in the browser and follows each one's premium from its option chain once a minute while the screen is open, against its stop, profit lock and target, so you can see how they are doing. Prices between those checks are not seen. Paper-trade before risking money, and never more than you can afford to lose.
 
 ## Data sources and limits
 
@@ -254,13 +293,15 @@ lib/providers.js     Yahoo and NSE fetchers
 lib/upstox.js        Upstox login, candles, quotes, option chain, futures and tick stream
 lib/flow.js          Order flow book: 5-minute candles for the F&O stocks, kept current from ticks
 lib/bot.js           Alert detection and Telegram sender
-lib/backtest.js      Replays the Index picks and Stock picks rules on past candles (run with backtest.js)
+lib/backtest.js      Replays the Index picks and Stock picks rules on past candles (run with backtest.js), and
+                     marks star picks
 lib/news.js          News desk: feeds, matching headlines to stocks, news searches for big movers, the day's store
 lib/desk.js          F&O desk on the server: chain recorder, IV history, option sweep, futures, NSE participants,
                      risk alerts, trade journal
 public/index.html    The app
 public/js/app.js     Screens and interaction
 public/js/news.js    News screen: Index movers, Stocks in the news, Market headlines
+public/js/star.js    Star pick screen: the stock picks the market backs, today's stars, the backtest panel
 public/js/headlines.js  Word rules that read each headline as positive, negative or neutral
 public/js/desk.js    Strategy builder, Volatility, OI & futures, Positions and Journal screens
 public/js/ui.js      Shared DOM, number and date helpers
@@ -271,7 +312,7 @@ public/js/data.js    Live API client with simulated fallback
 public/js/demo.js    Simulated market for offline use
 public/universe.json Sectors and indices, with Nifty 50 and Bank Nifty weights
 public/stock-names.json  Company names for matching headlines
-public/backtest-stocks.json  The last stock backtest's summary, shown on Stock picks
+public/backtest-stocks.json  The last stock backtest's summary, shown on Stock picks and Star pick
 test/                node --test suites (npm test)
 ```
 

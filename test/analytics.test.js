@@ -345,3 +345,58 @@ test('flow read: five signals for the day\'s direction, missing inputs left out'
   assert.equal(bare.avail, 3); assert.equal(bare.sig.oi, null); assert.equal(bare.sig.book, null);
   assert.equal(A.flowRead({ ...x, pct: 0.01 }).dir, 0);
 });
+
+test('star checks: Nifty, its breadth, the sector, volume and time must all lean the trade\'s way', () => {
+  const R = A.STAR_RULES, at = 10 * 60;
+  const call = { dir: 1, niftyScore: 35, niftyBreadth: 0.4, sectorAvg: 0.8, rvol: 2, minute: at };
+  const a = A.starChecks(call);
+  assert.equal(a.pass, true); assert.equal(a.passed, 5);
+  assert.deepEqual(a.checks.map((c) => c.key), ['nifty', 'breadth', 'sector', 'rvol', 'time']);
+  assert.equal(a.checks.find((c) => c.key === 'breadth').detail, '70%'); // 0.4: 70 of every 100 moving stocks rising
+  // the same numbers fail a put: everything leans up
+  const put = A.starChecks({ ...call, dir: -1 });
+  assert.equal(put.pass, false); assert.equal(put.passed, 2); // only volume and time
+  assert.equal(A.starChecks({ dir: -1, niftyScore: -35, niftyBreadth: -0.4, sectorAvg: -0.8, rvol: 2, minute: at }).pass, true);
+  // each check on its own, at its edge
+  const one = (k, v) => A.starChecks({ ...call, [k]: v }).checks.find((c) => c.key === ({ niftyScore: 'nifty', niftyBreadth: 'breadth', sectorAvg: 'sector', rvol: 'rvol', minute: 'time' })[k]).ok;
+  assert.equal(one('niftyScore', R.nifty), true); assert.equal(one('niftyScore', R.nifty - 1), false);
+  assert.equal(one('niftyBreadth', R.breadth), true); assert.equal(one('niftyBreadth', 0.29), false);
+  assert.equal(one('sectorAvg', R.sector), true); assert.equal(one('sectorAvg', 0.49), false);
+  assert.equal(one('rvol', R.rvol), true); assert.equal(one('rvol', 1.49), false);
+  assert.equal(one('minute', R.entryTo), true); assert.equal(one('minute', R.entryTo + 1), false);
+  // a missing number fails its check rather than passing quietly
+  for (const k of ['niftyScore', 'niftyBreadth', 'sectorAvg', 'rvol', 'minute']) assert.equal(one(k, NaN), false, k);
+  // rules can be changed (the backtest tries others)
+  assert.equal(A.starChecks({ ...call, rvol: 1.2 }, { ...R, rvol: 1 }).pass, true);
+});
+
+test('star live checks: only one that is known and against the trade counts', () => {
+  const none = A.starConfirms({ dir: 1, fut: null, optFlow: 0.5, shift: 0.5, news: null, book: NaN });
+  assert.equal(none.against, 0); assert.equal(none.known, 0);
+  assert.ok(none.list.every((c) => c.state === 'na'));
+  const good = A.starConfirms({ dir: 1, fut: { dir: 1, label: 'Long build-up' }, optFlow: 1, shift: 0.8, news: 'positive', book: 1.5 });
+  assert.equal(good.agree, 5); assert.equal(good.against, 0);
+  assert.equal(good.list.find((c) => c.key === 'shift').detail, 'put OI building faster');
+  const bad = A.starConfirms({ dir: 1, fut: { dir: -1, label: 'Short build-up' }, optFlow: 0, shift: 0.2, news: 'negative', book: 0.5 });
+  assert.equal(bad.against, 5);
+  assert.equal(bad.list.find((c) => c.key === 'book').detail, 'offers 2.00×');
+  // the same readings back a put
+  const put = A.starConfirms({ dir: -1, fut: { dir: -1, label: 'Short build-up' }, optFlow: 1, shift: 0.8, news: 'negative', book: 0.5 });
+  assert.equal(put.against, 0); assert.equal(put.agree, 5);
+  assert.equal(put.list.find((c) => c.key === 'shift').detail, 'call OI building faster');
+  // in between: neither for nor against
+  const mid = A.starConfirms({ dir: 1, fut: null, optFlow: 0.8, shift: 0.5, news: 'mixed', book: 1.1 });
+  assert.deepEqual(mid.list.map((c) => c.state), ['na', 'ok', 'na', 'na', 'na']);
+  assert.equal(A.starConfirms({ dir: 1, optFlow: 0.3 }).list.find((c) => c.key === 'opt').state, 'no');
+});
+
+test('star score ranks by the option\'s score and how strongly the market leans the trade\'s way', () => {
+  const q = { dir: 1, score: 100 }, x = { niftyScore: 60, niftyBreadth: 0.6, sectorAvg: 1.5, rvol: 3 };
+  const all = { known: 5, agree: 5 };
+  assert.equal(A.starScore(q, x, all), 100);
+  assert.equal(A.starScore({ ...q, score: 60 }, x, all), 80);
+  assert.ok(A.starScore(q, { ...x, niftyScore: 25 }, all) < 100);
+  assert.equal(A.starScore(q, x, { known: 0, agree: 0 }), 95); // nothing known: half the live share
+  // leaning the other way earns nothing rather than taking points off
+  assert.equal(A.starScore({ dir: -1, score: 80 }, x, { known: 1, agree: 0 }), 40 + 5);
+});

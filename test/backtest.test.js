@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EXPIRY_RULES, STOCK_EXPIRY, expiryDates, realisedVol, seriesAt, breadthTracker, barSignals, simulate, summarize, prepareStocks, runStocks } from '../lib/backtest.js';
-import { istDateKey, istParts, homeSectors, stockStrikeStep, PICK_RULES, STOCK_PICK_RULES } from '../public/js/analytics.js';
+import { istDateKey, istParts, homeSectors, stockStrikeStep, PICK_RULES, STOCK_PICK_RULES, STAR_RULES } from '../public/js/analytics.js';
 
 const BAR = 300000, open = (y, m, d) => Date.UTC(y, m - 1, d, 3, 45); // 09:15 IST
 // 75 five-minute bars for one session: f(i) gives the close.
@@ -128,4 +128,23 @@ test('stock replay: rising stocks give call picks within the entry window, a fla
   assert.ok(runStocks(prep, { ...STOCK_PICK_RULES, stock: { max: 1 } }).length <= trades.length);
   // a later entry cut-off before the first pick leaves nothing
   assert.equal(runStocks(prep, { ...STOCK_PICK_RULES, entryTo: 9 * 60 + 40 }).length, 0);
+});
+
+test('stock replay: each trade is marked a star by the market checks at entry, without changing the trades', () => {
+  const { universe, data, day } = stockData();
+  // a Nifty 50 list for the breadth check: the three rising stocks and the flat one
+  const u = { ...universe, sectors: [...universe.sectors, { name: 'Nifty 50', stocks: ['STEELA', 'STEELB', 'STEELC', 'FLAT'] }] };
+  const prep = prepareStocks(u, data, day);
+  assert.equal(prep.primary.STEELA, 'Metal', 'a broad list is not a home sector');
+  const base = runStocks(prep, STOCK_PICK_RULES);
+  assert.ok(base.length >= 3);
+  for (const t of base) { assert.equal(typeof t.star, 'boolean'); assert.ok(t.starPassed >= 0 && t.starPassed <= 5); }
+  const key = (l) => l.map((t) => `${t.id}:${t.entryT}:${t.exitT}`).join();
+  const loose = runStocks(prep, { ...STOCK_PICK_RULES, star: { nifty: -100, breadth: 0.3, sector: -10, rvol: 0, entryTo: 15 * 60 } });
+  assert.equal(key(loose), key(base), 'star rules only mark trades');
+  assert.ok(loose.every((t) => t.star && t.starPassed === 5), 'all three rising stocks, so breadth passes');
+  const strict = runStocks(prep, { ...STOCK_PICK_RULES, star: { nifty: -100, breadth: 1.01, sector: -10, rvol: 0, entryTo: 15 * 60 } });
+  assert.ok(strict.every((t) => !t.star && t.starPassed === 4));
+  // the real rules end stars at 10:30; a cut-off before the first entry leaves none
+  assert.ok(runStocks(prep, { ...STOCK_PICK_RULES, star: { ...STAR_RULES, entryTo: 9 * 60 + 40 } }).every((t) => !t.star));
 });

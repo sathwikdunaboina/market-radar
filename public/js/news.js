@@ -35,7 +35,7 @@ export function initNews(ctx) {
     if (e.target.closest('#nw-mv-all')) { N.allMovers = !N.allMovers; save(); renderMovers(); return; }
     if (e.target.closest('#nw-mk-all')) { N.allMarket = !N.allMarket; renderMarket(); }
   });
-  return { refresh, render };
+  return { refresh, render, stocks: () => newsBySym() };
 }
 function save() { try { localStorage.setItem('mr-news', JSON.stringify({ ix: N.ix, tone: N.tone, sort: N.sort, allMovers: N.allMovers })); } catch { /* ignore */ } }
 function seg(sel, key, after) {
