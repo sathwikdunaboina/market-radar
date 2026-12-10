@@ -995,3 +995,106 @@ export function pctStr(x, d = 2) {
   if (!Number.isFinite(x)) return '–';
   return (x > 0 ? '+' : x < 0 ? '−' : '') + Math.abs(x).toFixed(d) + '%';
 }
+
+// ---------- index movers ----------
+// Index points each member adds today: previous index close x weight x the member's % move. NSE's free-float weights
+// are not in the free data, so the weights listed in universe.json (in %) are refitted to the last `sessions` daily
+// moves: least squares with no negative weights, pulled towards the listed ones. The fit leaves out the latest bar
+// (today's, while the market is open) and is used only when it explains the index well (R² of 0.97 or more).
+export function fitIndexWeights(indexCandles, memberCandles, listed, { sessions = 90, pull = 0.1 } = {}) {
+  const syms = Object.keys(listed || {}).filter((s) => (memberCandles[s] || []).length > 2);
+  const ix = indexCandles || [];
+  if (!syms.length || ix.length < 32) return null;
+  const close = (c) => new Map(c.map((x) => [istDateKey(x[T]), x[C]]));
+  const im = close(ix), mm = syms.map((s) => close(memberCandles[s]));
+  const days = ix.slice(0, -1).map((x) => istDateKey(x[T]));
+  const X = [], y = [];
+  for (let i = days.length - 1; i > 0 && X.length < sessions; i--) {
+    const d = days[i], p = days[i - 1], row = [];
+    let ok = true;
+    for (const m of mm) { const a = m.get(d), b = m.get(p); if (!(a > 0 && b > 0)) { ok = false; break; } row.push(a / b - 1); }
+    if (ok) { X.push(row); y.push(im.get(d) / im.get(p) - 1); }
+  }
+  const n = syms.length, tot = syms.reduce((s, k) => s + listed[k], 0) || 1, w0 = syms.map((k) => listed[k] / tot);
+  if (X.length < Math.max(30, Math.min(n, 60))) return null;
+  const G = Array.from({ length: n }, () => new Float64Array(n)), b = new Float64Array(n);
+  for (let t = 0; t < X.length; t++) for (let i = 0; i < n; i++) { const xi = X[t][i]; b[i] += xi * y[t]; for (let j = 0; j < n; j++) G[i][j] += xi * X[t][j]; }
+  const md = G.reduce((s, r, i) => s + r[i], 0) / n;
+  for (let i = 0; i < n; i++) { G[i][i] += pull * md; b[i] += pull * md * w0[i]; }
+  const w = Float64Array.from(w0);
+  for (let s = 0; s < 300; s++) for (let i = 0; i < n; i++) { let g = b[i]; for (let j = 0; j < n; j++) g -= G[i][j] * w[j]; w[i] = Math.max(0, w[i] + g / G[i][i]); }
+  let se = 0, sa = 0;
+  for (let t = 0; t < X.length; t++) { let e = 0; for (let j = 0; j < n; j++) e += X[t][j] * w[j]; se += (e - y[t]) ** 2; sa += y[t] ** 2; }
+  return { weights: Object.fromEntries(syms.map((k, j) => [k, w[j]])), r2: sa ? 1 - se / sa : 0, n: X.length };
+}
+// The listed weights as fractions, or the fitted ones when the fit is good.
+export function indexWeights(indexCandles, memberCandles, listed, opts) {
+  const fit = fitIndexWeights(indexCandles, memberCandles, listed, opts);
+  if (fit && fit.r2 >= 0.97) return { weights: fit.weights, fitted: true, r2: fit.r2, n: fit.n };
+  const tot = Object.values(listed || {}).reduce((s, x) => s + x, 0) || 1;
+  return { weights: Object.fromEntries(Object.entries(listed || {}).map(([k, v]) => [k, v / tot])), fitted: false, r2: fit ? fit.r2 : null, n: fit ? fit.n : 0 };
+}
+// rows: one per member with a price, highest points first; est: their total, against the index's actual change.
+export function indexMovers(indexCandles, snaps, weights) {
+  const ix = snapshot('index', indexCandles);
+  if (!ix) return null;
+  const rows = [];
+  for (const [sym, w] of Object.entries(weights || {})) {
+    const s = snaps[sym];
+    if (s && Number.isFinite(s.pct)) rows.push({ sym, w, pct: s.pct, pts: ix.prevClose * w * s.pct / 100 });
+  }
+  rows.sort((a, b) => b.pts - a.pts);
+  return { prev: ix.prevClose, close: ix.price, chg: ix.chg, pct: ix.pct, t: ix.t, est: rows.reduce((s, r) => s + r.pts, 0), rows, members: Object.keys(weights || {}).length };
+}
+
+// ---------- a stock's price trend from daily candles ----------
+// Today's move, 5- and 20-session changes, position against the 20-day average and volume against usual.
+export function stockTrend(c, now = Date.now()) {
+  const s = snapshot('', c, now);
+  if (!s) return null;
+  const n = c.length, back = (k) => (n > k ? (c[n - 1][C] / c[n - 1 - k][C] - 1) * 100 : NaN);
+  const last20 = c.slice(-20).map((x) => x[C]), sma20 = n >= 20 ? mean(last20) : NaN;
+  return { price: s.price, pct: s.pct, p5: back(5), p20: back(20), vsSma20: Number.isFinite(sma20) ? (s.price / sma20 - 1) * 100 : NaN, rvol: s.rvol, closes: last20, t: s.t };
+}
+
+// ---------- market news (lib/news.js collects it) ----------
+// From 08:00 IST on a weekday the day's news is everything since the previous session's close (15:30 the weekday
+// before); before that, and at weekends, it is still the last weekday's. Holidays are not modelled.
+export function newsWindow(now = Date.now()) {
+  const DAY = 86400000;
+  const p = istParts(now), wd = (ms) => new Date(ms).getUTCDay(), weekday = (ms) => wd(ms) >= 1 && wd(ms) <= 5;
+  let day = Date.UTC(p.y, p.m - 1, p.d);
+  if (!(weekday(day) && p.min >= 8 * 60)) do day -= DAY; while (!weekday(day));
+  let prev = day;
+  do prev -= DAY; while (!weekday(prev));
+  return { day: new Date(day).toISOString().slice(0, 10), since: prev - IST + (15 * 60 + 30) * 60000 };
+}
+// Effects are Claude's readings: [{symbol, tone, strength, reason}]. A stock's score adds +strength for each positive
+// reading and -strength for each negative one; its tone and reason come from its strongest reading on that side.
+export function newsSummary(items) {
+  const by = new Map();
+  for (const it of items) {
+    const effects = it.read ? it.read : (it.syms || []).map((s) => ({ symbol: s, tone: null, strength: 0, reason: '' }));
+    for (const e of effects) {
+      if (e.symbol === 'MARKET') continue;
+      let s = by.get(e.symbol);
+      if (!s) by.set(e.symbol, s = { sym: e.symbol, items: [], pos: 0, neg: 0, neutral: 0, read: 0, at: 0, best: { 1: null, '-1': null } });
+      if (!s.items.includes(it.id)) s.items.push(it.id);
+      s.at = Math.max(s.at, it.at || 0);
+      if (!e.tone) continue;
+      s.read++;
+      const sign = e.tone === 'positive' ? 1 : e.tone === 'negative' ? -1 : 0;
+      if (!sign) { s.neutral++; continue; }
+      if (sign > 0) s.pos += e.strength; else s.neg += e.strength;
+      const b = s.best[sign];
+      if (!b || e.strength > b.strength || (e.strength === b.strength && (it.at || 0) > b.at)) s.best[sign] = { strength: e.strength, reason: e.reason, at: it.at || 0, id: it.id };
+    }
+  }
+  return [...by.values()].map((s) => {
+    const score = s.pos - s.neg, side = score > 0 ? 1 : score < 0 ? -1 : 0;
+    const tone = !s.read ? null : side > 0 ? 'positive' : side < 0 ? 'negative' : s.pos ? 'mixed' : 'neutral';
+    const best = side ? s.best[side] : s.best[1] && s.best[-1] ? (s.best[1].strength >= s.best[-1].strength ? s.best[1] : s.best[-1]) : null;
+    return { sym: s.sym, n: s.items.length, items: s.items, score, pos: s.pos, neg: s.neg, tone, strength: best ? best.strength : 0, reason: best ? best.reason : '', at: s.at };
+  }).sort((a, b) => Math.abs(b.score) - Math.abs(a.score) || b.n - a.n || b.at - a.at);
+}
+

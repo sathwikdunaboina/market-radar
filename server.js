@@ -8,11 +8,13 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
-import { yahooChart, nseOptionChain, nseFnoSymbols, NSE_FNO_URL, mapLimit, nseParticipantOi, NSE_PARTICIPANT_URL } from './lib/providers.js';
+import { yahooChart, nseOptionChain, nseFnoSymbols, NSE_FNO_URL, mapLimit, nseParticipantOi, NSE_PARTICIPANT_URL, getText } from './lib/providers.js';
 import { Upstox } from './lib/upstox.js';
 import { onMarket, alertsSince, notify } from './lib/bot.js';
 import { FlowBook } from './lib/flow.js';
 import { ChainRecorder, IvHistory, OptionSweep, FuturesBook, Participants, RiskWatch, Journal, RISK_KINDS, sessionDate } from './lib/desk.js';
+import { NewsDesk, parseFeedList, DEFAULT_FEEDS, DEFAULT_SEARCH } from './lib/news.js';
+import { ClaudeReader } from './lib/reader.js';
 import { istDateKey, istParts, marketStatus, resample, atmStats, atmIndex, yearsLeft } from './public/js/analytics.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -80,6 +82,16 @@ async function loadFno() {
   return false;
 }
 
+// Company names for the news screen: public/stock-names.json, then Yahoo's name for any stock it does not list.
+const yahooNames = {};
+let fileNames = {};
+try { fileNames = JSON.parse(readFileSync(env.NAMES_FILE || path.join(PUB, 'stock-names.json'), 'utf8')); } catch (e) { console.warn(`[news] no stock names file: ${e.message}`); }
+function stockNames() {
+  const out = {};
+  for (const sym of STOCKS) { const n = fileNames[sym] || yahooNames[sym + '.NS']; if (n) out[sym] = n; }
+  return out;
+}
+
 function mergeDaily(old = [], fresh = []) {
   const m = new Map(old.map((c) => [istDateKey(c[0]), c]));
   for (const c of fresh) m.set(istDateKey(c[0]), c);
@@ -91,6 +103,7 @@ async function fetchYahooDaily(ysym, old) {
   const full = !old || !old.length || Date.now() - (market.fullAt[ysym] || 0) > 6 * 3600e3;
   const { meta, candles } = await yahooChart(ysym, { range: full ? '6mo' : '5d', interval: '1d' });
   if (!candles.length) throw new Error('no candles');
+  if (meta.longName || meta.shortName) yahooNames[ysym] = meta.longName || meta.shortName;
   if (full) market.fullAt[ysym] = Date.now();
   const merged = mergeDaily(full ? [] : old, candles);
   const last = merged[merged.length - 1], px = meta.regularMarketPrice;
@@ -223,6 +236,28 @@ const sweep = new OptionSweep({
 const participants = new Participants({ fetchDay: (d) => nseParticipantOi(d, env.NSE_PARTICIPANT_URL || NSE_PARTICIPANT_URL), file: dataFile('.participants.json', 'PARTICIPANTS_FILE') });
 const risk = new RiskWatch({ file: dataFile('.risk-alerts.json', 'RISK_ALERTS_FILE'), getPositions: () => (up.ready ? up.positions() : null), spotOf, notify });
 const journal = new Journal(dataFile('.journal.json', 'JOURNAL_FILE'));
+
+// ---------- market news: RSS headlines matched to stocks, read by Claude when an Anthropic key is set ----------
+// Every 10 minutes from 08:00 to 16:00 IST on weekdays, hourly otherwise. The day's big movers (2% or more) that no
+// feed has covered get a news search of their own.
+function bigMovers() {
+  const rows = [];
+  for (const sym of STOCKS) {
+    const c = market.stocks[sym];
+    if (c && c.length >= 2) { const p = (c[c.length - 1][4] / c[c.length - 2][4] - 1) * 100; if (Math.abs(p) >= 2) rows.push([sym, Math.abs(p)]); }
+  }
+  return rows.sort((a, b) => b[1] - a[1]).map((r) => r[0]);
+}
+const newsHours = (now = Date.now()) => { const p = istParts(now); return p.dow >= 1 && p.dow <= 5 && p.min >= 8 * 60 && p.min < 16 * 60; };
+const news = new NewsDesk({
+  fetchText: (url) => getText(url),
+  feeds: parseFeedList(env.NEWS_FEEDS || DEFAULT_FEEDS.join('\n')),
+  names: stockNames, movers: bigMovers,
+  reader: new ClaudeReader({ env }),
+  file: dataFile('.news.json', 'NEWS_FILE'),
+  searchUrl: DEFAULT_SEARCH, searchMax: env.NEWS_SEARCH === 'off' ? 0 : 8,
+  every: () => (newsHours() ? (+env.NEWS_MINUTES > 0 ? +env.NEWS_MINUTES : 10) : 60) * 60000,
+});
 
 let refreshing = null;
 function refreshMarket() {
@@ -480,6 +515,8 @@ async function api(req, res, url) {
       if (req.method === 'DELETE') { await readJson(req).catch(() => ({})); return send(req, res, 200, { removed: journal.remove(q.get('id')) }); }
       return send(req, res, 200, { trades: journal.trades });
     }
+    case '/api/news':
+      return send(req, res, 200, { ...news.toJSON(), enabled: env.NEWS !== 'off' });
     case '/api/alerts':
       return send(req, res, 200, { alerts: alertsSince(+q.get('since') || 0) });
     default:
@@ -545,6 +582,7 @@ export function start() {
     liveLoop();
     futures.start(); recorder.start(); sweep.start();
     if (env.NSE_PARTICIPANT_URL !== 'off') participants.start();
+    if (env.NEWS !== 'off') setTimeout(() => news.start(), 15000).unref(); // after the first price fetch, so movers and names are known
     setInterval(() => risk.check(), 10000).unref();
   }
   return server;

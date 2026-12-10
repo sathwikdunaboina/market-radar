@@ -18,6 +18,7 @@
     <a href="#sectors" data-v="sectors"><svg class="ti" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2.5"/><path d="M3 13h9M12 3v18M12 9h9"/></svg>Sectors</a>
     <a href="#picks" data-v="picks"><svg class="ti" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/></svg>Index picks</a>
     <a href="#stocks" data-v="stocks"><svg class="ti" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3v4M7 17v4M17 6v3M17 15v4"/><rect x="4.5" y="7" width="5" height="10" rx="1.2"/><rect x="14.5" y="9" width="5" height="6" rx="1.2"/></svg>Stock picks</a>
+    <a href="#news" data-v="news"><svg class="ti" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h11.5A1.5 1.5 0 0 1 18 5.5V18a2 2 0 0 0 2 2H6a2 2 0 0 1-2-2V5a1 1 0 0 1 1-1z"/><path d="M18 8h1.5a.5.5 0 0 1 .5.5V18a2 2 0 0 1-2 2M7.5 8h7M7.5 11.5h7M7.5 15h4.5"/></svg>News</a>
     <a href="#flow" data-v="flow"><svg class="ti" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l14-7M7 12h14M7 12l14 7"/></svg>Order flow</a>
     <a href="#sentiment" data-v="sentiment"><svg class="ti" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 17a8 8 0 0 1 16 0"/><path d="M12 17l4.5-5.5"/></svg>Index sentiment</a>
     <a href="#swing" data-v="swing"><svg class="ti" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17l6-6 4 4 8-8"/><path d="M15 7h6v6"/></svg>Swing scanner</a>
@@ -183,6 +184,49 @@
       <p><b>Backtested on stocks with modelled premiums.</b> The rules were tuned on index options and are used unchanged on stocks; the panel above shows how they did when replayed on past 5-minute candles of every F&amp;O stock. Stock options are less liquid, have wider spreads and react to company news, so expect fills worse than the model's and treat the picks as ideas to check, not signals to follow blindly.</p>
     </details>
     <p class="note fine">A mechanical screen for research, not investment advice. Stock options can be illiquid and the buyer can lose the whole premium quickly. Check the live price, the spread and your own risk before any trade.</p>
+  </section>
+
+  <section class="view" id="v-news" hidden>
+    <div class="head">
+      <div>
+        <h1>News and index movers</h1>
+        <p class="sub">Which stocks are moving Nifty 50 and Bank Nifty today, and which stocks are in today's market news, with Claude's reading of each headline and the stock's price trend. The news day runs from the previous session's close.</p>
+      </div>
+      <div class="figs" id="nw-figs"></div>
+    </div>
+    <div class="panel">
+      <div class="ph"><h2>Index movers</h2><div class="seg" id="nw-ix" role="group" aria-label="Index"></div><span class="note" id="nw-ix-n"></span></div>
+      <p class="mv-say" id="nw-mv-say"></p>
+      <div class="mv-cols">
+        <div><h3 class="jg-h">Adding points</h3><div id="nw-up"></div></div>
+        <div><h3 class="jg-h">Taking points away</h3><div id="nw-down"></div></div>
+      </div>
+      <button class="btn" id="nw-mv-all" hidden></button>
+      <p class="note fine" id="nw-mv-how"></p>
+    </div>
+    <div class="panel">
+      <div class="ph"><h2>Stocks in the news</h2><span class="src" id="nw-src" hidden></span><span class="note" id="nw-n"></span></div>
+      <div class="controls nw-ctl">
+        <div class="seg" id="nw-tone" role="group" aria-label="Reading"><button data-v="all">All</button><button data-v="positive">Positive</button><button data-v="negative">Negative</button></div>
+        <div class="seg" id="nw-sort" role="group" aria-label="Sort"><span class="seg-l">Sort</span><button data-v="impact">News impact</button><button data-v="move">Today's move</button></div>
+      </div>
+      <p class="nw-note" id="nw-reader" hidden></p>
+      <div class="nw-list" id="nw-list"><p class="note">Loading headlines…</p></div>
+    </div>
+    <div class="panel">
+      <div class="ph"><h2>Market headlines</h2><span class="note">News about the whole market: the indices, RBI, foreign flows, global cues</span></div>
+      <ul class="nw-heads nw-mkt" id="nw-market"></ul>
+      <button class="btn" id="nw-mk-all" hidden></button>
+      <p class="note fine" id="nw-feeds"></p>
+    </div>
+    <details class="panel pk-how">
+      <summary>How the news is read</summary>
+      <p><b>Headlines.</b> The server collects headlines from free market news feeds every 10 minutes in market hours (hourly otherwise) and keeps the ones published since the previous session's close. Each headline is matched to stocks by company name, short names such as SBI or L&amp;T, and symbol. A stock that has moved 2% or more with no headline gets a news search of its own.</p>
+      <p><b>Claude's reading.</b> Once the server has Anthropic credentials (an <code>ant auth login</code> sign-in or an API key; see the README), Claude reads each new headline once and says which listed stocks it is likely to move today, whether the effect is positive, negative or neutral, how strong it is (minor, notable or major) and why, in one line. Headlines that only report price moves, or list stocks without news about each, are left out. A stock's score adds +1 to +3 for each positive reading and −1 to −3 for each negative one; its reading and reason come from its strongest headline on that side. Without credentials, headlines show without a reading.</p>
+      <p><b>Trend.</b> Today's move, the change over 5 and 20 sessions, volume against usual (pro-rated during the session) and a 20-session price line. "Price moving with the news" means the stock has moved at least 0.3% in the direction of the reading.</p>
+      <p>Readings come from headlines alone and can be wrong or late. Open the article and check before acting.</p>
+    </details>
+    <p class="note fine">A research aid, not investment advice. Headlines belong to their publishers; only the headline and its link are shown.</p>
   </section>
 
   <section class="view" id="v-flow" hidden>
@@ -583,6 +627,8 @@
       <dt>Index picks</dt><dd>Index options scored out of 100 for trend strength, OI shift, the option's own build-up, liquidity, delta, room to the next OI wall and IV. Nifty 50 by default. The full rules are on the Index picks screen.</dd>
       <dt>Order flow</dt><dd>Every F&amp;O stock's session at once: a fan of intraday moves, volume by price with an estimated buy and sell split, order-block zones, futures build-up and a flow score out of 100. The full method is on the Order flow screen.</dd>
       <dt>Stock picks</dt><dd>The same rules applied to options on F&amp;O stocks, after a shortlist of the day's strongest F&amp;O movers. One strike per stock; new entries until 11:00 IST. Backtested on stocks with modelled premiums: the screen shows how the rules did.</dd>
+      <dt>Index movers</dt><dd>Index points each member added or took away today: the index's previous close × the stock's weight × its % move. Weights are fitted each day to the last 90 daily moves of the index and its members, starting from the weights in universe.json.</dd>
+      <dt>Stocks in the news</dt><dd>Stocks named in headlines since the previous session's close. With an Anthropic API key, Claude reads each headline for direction (positive, negative or neutral), strength (minor, notable, major) and a one-line reason.</dd>
       <dt>Trend ribbon</dt><dd>EMA of close with a trailing stop at an ATR(10) multiple. It only moves in the trend's direction; a close through it reverses the trend.</dd>
       <dt>Strategy builder</dt><dd>Payoff at expiry and on a chosen date, breakevens, chance of profit (lognormal at the at-the-money IV), Greeks and, with Upstox, the exchange margin for a set of option legs. Prices are Black-Scholes at 6.5% a year.</dd>
       <dt>Expected move</dt><dd>One standard deviation from the at-the-money IV: price × IV × √(days ÷ 365) to expiry, or ÷ √252 for one session. About two times in three the price ends inside it.</dd>

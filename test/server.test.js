@@ -7,7 +7,7 @@ import * as bot from '../lib/bot.js';
 
 process.env.NO_FETCH = '1';
 process.env.PORT = '18765';
-for (const k of ['IV_HISTORY_FILE', 'OI_HISTORY_FILE', 'PARTICIPANTS_FILE', 'RISK_ALERTS_FILE', 'JOURNAL_FILE']) process.env[k] = path.join(os.tmpdir(), `mr-test-${k}-${process.pid}.json`);
+for (const k of ['IV_HISTORY_FILE', 'OI_HISTORY_FILE', 'PARTICIPANTS_FILE', 'RISK_ALERTS_FILE', 'JOURNAL_FILE', 'NEWS_FILE']) process.env[k] = path.join(os.tmpdir(), `mr-test-${k}-${process.pid}.json`);
 const { start } = await import('../server.js');
 const srv = start();
 await new Promise((r) => srv.once('listening', r));
@@ -27,6 +27,11 @@ test('server serves the app and answers the API without network', async () => {
   assert.equal((await fetch(base + '/api/crypto/klines?symbol=BTCUSDT')).status, 404, 'crypto is gone');
   const a = await (await fetch(base + '/api/alerts')).json();
   assert.deepEqual(a.alerts, []);
+  const n = await (await fetch(base + '/api/news')).json();
+  assert.deepEqual(n.items, []); assert.deepEqual(n.stocks, []);
+  assert.equal(n.feeds.length, 4, 'the default feeds');
+  assert.ok(['starting', 'off'].includes(n.reader.state)); assert.ok(n.since < Date.now());
+  assert.equal(Object.keys(await (await fetch(base + '/stock-names.json')).json()).length > 200, true);
 });
 
 test('journal and risk alerts: saved through JSON requests from the app only', async () => {

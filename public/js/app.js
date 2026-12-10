@@ -3,14 +3,16 @@ import * as A from './analytics.js';
 import { CandleChart, FanChart, gaugeSVG, sparkSVG, areaSpark, SPARKS } from './charts.js';
 import { simMinute } from './demo.js';
 import { initDesk, VIEW_GROUP, DESK_VIEWS, markSubnav } from './desk.js';
+import { initNews } from './news.js';
 
 import { $, $$, esc, fT, fTS, fD, fDT, cls, P, F, inr, fig, fExp, qty, srcName, srcTag } from './ui.js';
 const crore = (x) => (x >= 1e7 ? '₹' + (x / 1e7).toLocaleString('en-IN', { maximumFractionDigits: x >= 1e9 ? 0 : 1 }) + ' Cr' : '₹' + (x / 1e5).toFixed(1) + ' L');
 // Broad lists (Nifty 50, F&O, ...) overlap the industry sectors; a stock's home sector is its first industry one.
 const isBroad = A.isBroadSector;
 const fnoList = () => new Set((U.sectors.find((s) => s.fno) || { stocks: [] }).stocks);
-const VIEWS = ['home', 'sectors', 'picks', 'stocks', 'flow', 'sentiment', 'swing', 'chain', ...DESK_VIEWS];
+const VIEWS = ['home', 'sectors', 'picks', 'stocks', 'news', 'flow', 'sentiment', 'swing', 'chain', ...DESK_VIEWS];
 let desk; // the F&O desk screens (desk.js)
+let news; // the News screen (news.js)
 
 function heat(p) {
   const t = Math.max(-1, Math.min(1, p / 3)), k = Math.abs(t) ** 0.75;
@@ -46,6 +48,7 @@ async function boot() {
   loadPrefs();
   buildStatic();
   desk = initDesk({ S, U, showChain, openModal, toast, pushAlert, fnoList });
+  news = initNews({ S, U, openModal });
   window.addEventListener('hashchange', route);
   route();
   refreshIntra();
@@ -243,6 +246,7 @@ function refreshView(fromTick = false) {
   if (S.view === 'home') return refreshHome();
   if (S.view === 'picks') return refreshPicks();
   if (S.view === 'stocks') { showStockBacktest(); return refreshStockPicks(); }
+  if (S.view === 'news') { news.render(); return news.refresh(); }
   if (S.view === 'flow') return refreshFlow();
   if (S.view === 'sentiment') return refreshSentiment();
   if (S.view === 'chain') return refreshChain();
@@ -266,6 +270,7 @@ const refreshMarket = once('market', async () => {
   if (S.view === 'picks' && S.picks) renderPicks();
   if (S.view === 'stocks' && S.spicks) renderStockPicks();
   if (S.view === 'flow' && S.flowRaw) { buildFlow(); renderFlow(); }
+  if (S.view === 'news') news.render();
   if (S.view === 'home') renderHome();
 });
 

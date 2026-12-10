@@ -8,6 +8,7 @@ A self-hosted scanner for the Indian stock market (NSE, plus the Sensex), in the
 | **Sectors** | Heatmap of ~240 NSE stocks, including every F&O stock, grouped into 22 sectors (tile size = turnover or size of move, colour = % change). Switch the heatmap to **F&O only** to see just the F&O stocks, each once in its sector. Also a sector strength ranking, most active stocks, and a sortable table per sector with LTP, % change, relative volume (RVol) and a signal arrow; the **F&O** table lists all F&O stocks and comes first. One search box finds a stock in every table at once. Tap any stock for its daily chart. |
 | **Index picks** | The best index options to buy right now, recalculated every minute. Nifty 50 by default, with up to four of its strikes; choose Bank Nifty, Fin Nifty or Sensex the same way, or **All indices** for the best four across them (at most two per index). The choice is remembered. An index gets a pick when its 5-minute sentiment score holds beyond ±40 for two bars in a row and its trend ribbon, price against its session average and member breadth all agree (calls up, puts down). New entries from 09:45 to 13:30 IST; outside those hours picks show as **Watch**. Strikes from two in the money to three out of the money are scored out of 100 for trend strength, the OI shift near the money, the option's own build-up (price and OI), liquidity, delta, room to the next OI wall and IV. Each pick shows the last price, a bar from stop loss to target with the price now and the profit-lock step, the score broken into its seven parts, a stop loss and a target (set on the index from the trend ribbon or ATR, carried to the premium by delta), when to move the stop into profit, reward to risk, the cost of one lot (with Upstox), when it appeared and the reasons. Contracts expiring today or tomorrow are skipped for the next expiry. A card per index ticks off every check (option chain, enough bars, sentiment beyond ±40, held for two bars, trend ribbon, VWAP and breadth agreeing, entry hours), so you can see what an index is waiting for. A rule-based screen, not advice. |
 | **Stock picks** | The same picks for options on F&O stocks such as Tata Steel, Tata Motors, Adani Enterprises and Reliance, on their own tab. Checking every F&O stock's option chain each minute would take hundreds of requests, so the day's F&O movers (0.5% or more) are first ranked by the size of the move, where they trade in the day's range, volume against usual, their side of the 20-day EMA and their sector's move. The top ten, plus up to eight stocks you pin, then go through the Index picks checks on their own 5-minute candles (sector breadth stands in for member breadth) and strike scoring, one strike per stock, top six shown. New stock entries stop at 11:00 IST, earlier than the 13:30 for indices, because later stock picks lost money in the backtest. Stops and targets are set on the stock's price. Each shortlisted stock gets a card with its checks and why it was shortlisted. The rules were tuned on index options; a panel on the screen shows how they did when **backtested on every F&O stock** (see [Backtest the Stock picks](#backtest-the-stock-picks)). Stock options are less liquid and react to company news. |
+| **News** | The stocks that the day's market news is likely to move, and which stocks are moving the indices. **Index movers** shows, for Nifty 50 or Bank Nifty, how many index points each member is adding or taking away today (its weight in the index × its move), in two columns with each stock's trend on hover. **Stocks in the news** collects headlines published since the previous session's close from free market news feeds, matches them to stocks by company name, and has Claude read each headline once: positive, negative or neutral for the stock, how strongly (minor, notable or major) and why, in one line. Each stock shows its reading, its headlines with links to the articles, whether the price is moving with or against the news, and its trend: today's move, 5 and 20 sessions, volume against usual and a 20-session price line. Sort by news impact or by today's move, or show only positive or negative stocks. **Market headlines** lists the news about the market as a whole. Needs Anthropic credentials on the server for the readings (see [Market news read by Claude](#market-news-read-by-claude)); without them the headlines still show. |
 | **Order flow** | Every F&O stock's session on one screen. A **session fan** draws each stock's change since the previous close through the day (green above zero, red below; hover for a name, tap to inspect). **Tiles** for the bullish and bearish sides show volume at price for today, with an estimated bought/sold split, the value area, the busiest price, VWAP and any nearby **order block** (the last opposite bar before a sharp breakout move). Each tile also shows the **futures build-up** (long build-up, short covering, short build-up, long unwinding) and a **flow score** out of 100 from five signals: price against VWAP, price against the busiest price, the share bought, futures OI and bids against offers in the order book. Sort by move, score or nearness to an order block, and filter by side or sector. An inspector shows the chosen stock's 5-minute chart with its order blocks, a large volume profile and each signal. OI and the order book need Upstox. The split is estimated from candles, and the screen is not backtested. |
 | **Index sentiment** | Intraday candles for Nifty 50, Bank Nifty, Fin Nifty or Sensex (1m / 3m / 5m / 15m) with VWAP and EMA 21, a buy/sell sentiment dial built from 8 indicators, and an open-interest-by-strike chart with PCR, max pain, support and resistance from the option chain (Upstox, or NSE without it). |
 | **Swing scanner** | 10-day breakouts, 50-day breakouts and a reversal radar from daily candles, as cards with sparklines and % move since the signal. Filter to **F&O only** for stocks you can trade in futures and options. |
@@ -20,7 +21,7 @@ A self-hosted scanner for the Indian stock market (NSE, plus the Sensex), in the
 | **Backtest** | `node backtest.js` replays the Index picks rules on up to seven weeks of 5-minute index candles and reports the win rate, return per trade and profit factor, for the current rules or any variation; `node backtest.js --stocks` does the same for Stock picks on every F&O stock (see below). |
 | **Alert bot** | New 10-day and 50-day breakouts and reversals, and your risk alerts, appear in the alerts panel, as browser notifications, and optionally in Telegram. |
 
-No dependencies: just Node.js 18 or newer (22 or newer for Upstox tick streaming).
+Node.js 18 or newer (22 or newer for Upstox tick streaming). The only package is Anthropic's SDK, which the News screen uses to have Claude read the headlines: run `npm install` once to get it. Everything else works without it.
 
 Prices come from Yahoo Finance (free, delayed) until you [connect Upstox](#real-time-data-from-upstox), which switches the whole app to real-time data.
 
@@ -28,6 +29,7 @@ Prices come from Yahoo Finance (free, delayed) until you [connect Upstox](#real-
 
 ```bash
 cd market-radar
+npm install        # once: the Anthropic SDK for the News screen
 node server.js
 ```
 
@@ -91,6 +93,20 @@ TELEGRAM_BOT_TOKEN=123:abc TELEGRAM_CHAT_ID=987654 node server.js
 
 The bot stays quiet on its first scan after a restart, then sends each new setup once.
 
+### Market news read by Claude
+
+The News screen collects headlines without any setup. For Claude to read them (positive or negative for each stock, how strongly and why), the server needs the Anthropic SDK and Anthropic credentials:
+
+1. Run `npm install` in the `market-radar` folder.
+2. Sign in to the Claude API on the computer that runs the server with Anthropic's command-line tool: `ant auth login`. It opens the Claude Console in your browser, where you pick an organization; no API key is created and nothing goes in `.env`. (Install `ant` from the [CLI quickstart](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart); on macOS, `brew install anthropics/tap/ant`.)
+
+   Or create an API key in the [Claude Console](https://platform.claude.com/keys/api-keys) and put it in `.env` as `ANTHROPIC_API_KEY=...`, then start the server with `node --env-file=.env server.js`. A key in `.env` wins over the sign-in.
+3. Restart the server. The console prints `[news] headlines are read by Claude (...)` once it works, or what is missing. The same note shows on the News screen.
+
+API use is billed to your Console organization, separately from any claude.ai plan. To keep it small, each headline is read once (the readings are saved in `.news.json`, so a restart does not read them again), up to 40 headlines go in one request, the list of stock names is cached between the requests of a refresh, and Claude reads at low effort. Requests turn on Anthropic's [server-side fallbacks](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback), so a batch that the model's safety checks decline is re-run on another model instead of coming back unread. A busy day brings a few hundred headlines, about 5 to 15 requests; at current Opus prices that is roughly US$0.50 to US$1 a day. Hover over **Read by Claude** on the News screen for the requests and tokens used since the server started. `NEWS_AI=off` stops the readings and `NEWS=off` turns the whole screen off.
+
+The server picks the newest Opus model your credentials can use; set `NEWS_MODEL` to choose another one.
+
 ### Settings (environment variables)
 
 | Variable | Default | Meaning |
@@ -113,10 +129,22 @@ The bot stays quiet on its first scan after a restart, then sends each new setup
 | `NSE_PARTICIPANT_URL` | NSE's `fao_participant_oi_{DDMMYYYY}.csv` | Where to read participant-wise open interest; `off` turns it off |
 | `IV_HISTORY_FILE` / `OI_HISTORY_FILE` / `PARTICIPANTS_FILE` | `.iv-history.json` / `.oi-history.json` / `.participants.json` | Where the server keeps each session's IV, today's chain snapshots and the participant data |
 | `RISK_ALERTS_FILE` / `JOURNAL_FILE` | `.risk-alerts.json` / `.journal.json` | Where your risk alerts and trade journal are kept |
+| `ANTHROPIC_API_KEY` | unset | An Anthropic API key, for Claude to read the news (or sign in with `ant auth login` instead; see above) |
+| `NEWS` | on | `off` turns the News screen's headlines off (Index movers still work) |
+| `NEWS_AI` | on | `off` collects headlines without Claude reading them |
+| `NEWS_FEEDS` | Zerodha Pulse, Economic Times markets, Mint markets, Google News | The news feeds, one per line or separated by commas, each `Name\|URL` or just a URL (RSS or Atom) |
+| `NEWS_MINUTES` | 10 | Minutes between news checks on weekdays from 08:00 to 16:00 IST (hourly otherwise) |
+| `NEWS_SEARCH` | on | `off` stops the Google News search for stocks that moved 2% or more without a headline (up to 8 a check, each stock at most every 3 hours) |
+| `NEWS_MODEL` | the newest Opus model | Which Claude model reads the headlines |
+| `NEWS_EFFORT` | low | How hard Claude thinks about each batch: `low`, `medium`, `high` (higher costs more) |
+| `NEWS_FILE` | `.news.json` | Where the day's headlines and readings are kept |
+| `NAMES_FILE` | `public/stock-names.json` | Company names used to match headlines to stocks |
 
 ### Change the stock list
 
 Edit `public/universe.json`. Sectors are plain lists of NSE symbols (the server adds `.NS` for Yahoo and looks up the Upstox instrument key). Each index has a `yahoo` symbol and an `upstox` instrument key. If a symbol is renamed or delisted, the page lists it in a banner so you can fix it. Index constituents change a few times a year, so check the lists against NSE now and then.
+
+A stock you add also needs its company name in `public/stock-names.json` for the News screen to match headlines to it; without one, the server uses the name Yahoo gives. Short names that people write instead of the company name (SBI, L&T, Airtel) are in the `ALIASES` list in `lib/news.js`. The `weights` under Nifty 50 and Bank Nifty are each member's share of the index in percent, used for Index movers (see below).
 
 The **F&O** list keeps itself current. Each morning the server reads NSE's F&O lot-size file. If NSE doesn't answer, it reads the stocks with futures from Upstox's public instruments file, which needs no login. If neither works, it uses the list in `universe.json`. The server console says which source it used (for example `[f&o] 213 stocks from NSE`). A stock newly added to F&O that is in none of the sectors still appears in the F&O table and in the heatmap's **F&O only** view, under "Other F&O"; add it to a sector in `universe.json` to place it properly.
 
@@ -132,6 +160,8 @@ With Yahoo, every refresh fetches each stock separately: about 240 requests a mi
 - **Reversal**: RSI(14) under 32 in the previous 3 sessions, then a green candle closing above the prior high (mirror image above 68 for bearish).
 - **Sentiment dial**: average of votes from price vs VWAP, EMA 9 vs 21, RSI 14, MACD histogram, trend ribbon, move since open, member breadth, and put-call ratio. +60 and above is strong buy, +20 buy, −20 to +20 neutral.
 - **Trend ribbon** (one of the sentiment votes): EMA 21 of close with a 2× ATR(10) trailing stop that only moves with the trend. A close through the stop flips the trend.
+- **Index movers**: a member's points = the index's previous close × its weight × its % change. Weights come from `universe.json` and are refitted in the browser to the last 90 sessions of daily moves (least squares with no negative weights, kept close to the listed weights). The fit is used when it explains at least 97% of the index's daily moves (R² ≥ 0.97), otherwise the listed weights. NSE publishes exact weights only in monthly factsheets, so the points are estimates; the screen compares their sum with the index's actual move. The listed weights were fitted the same way to August to December 2026, which also showed Bank Nifty with 14 members (Yes Bank and Union Bank of India included).
+- **News score**: each reading counts +1 to +3 (positive, by strength) or −1 to −3 (negative); a stock's score is the sum over its headlines. Its reading is positive or negative when the score leans that way, mixed when both sides are equally strong, and neutral otherwise. The reason shown is from its strongest headline on that side. **News day**: from 08:00 IST on a weekday, headlines since the previous weekday's 15:30 close; before 08:00 and at weekends, the last weekday's.
 
 - **Option prices and Greeks**: Black-Scholes with a 6.5% rate, at the IV the option chain reports (for your positions, IV solved from the last price). **Chance of profit** treats the underlying as lognormal at the at-the-money IV.
 - **Expected move**: price × at-the-money IV × √(days ÷ 365) to expiry, or ÷ √252 for one session; about two times in three the price ends inside it.
@@ -215,6 +245,7 @@ The cut-off was chosen on these same weeks, so these figures flatter it, and the
 - **Option chain**: Upstox when logged in, for indices and F&O stocks and any listed expiry. Otherwise nseindia.com, which frequently blocks automated requests; when it does, the chain says so and retries on the next refresh. Sensex options need Upstox.
 - **Futures, positions and margin**: Upstox only.
 - **Participant-wise open interest**: NSE's archive file, published each evening for the session just ended.
+- **News**: headlines and links from the RSS feeds of Zerodha Pulse, the Economic Times (markets: stocks), Mint (markets) and a Google News search, checked by the server; only the headline, source, time and link are kept and shown. Readings come from Claude through the Anthropic API, from the headline alone, and can be wrong. Exchange announcements and paid news services are not included.
 - **IV history**: recorded by the server once a session, so IV rank for stocks needs about two weeks of the server running.
 - Exchange holidays are not modelled.
 - Without the server (for example, the hosted preview) the page runs on simulated data and labels it as such everywhere.
@@ -228,10 +259,13 @@ lib/upstox.js        Upstox login, candles, quotes, option chain, futures and ti
 lib/flow.js          Order flow book: 5-minute candles for the F&O stocks, kept current from ticks
 lib/bot.js           Alert detection and Telegram sender
 lib/backtest.js      Replays the Index picks and Stock picks rules on past candles (run with backtest.js)
+lib/news.js          News desk: feeds, matching headlines to stocks, news searches for big movers, the day's store
+lib/reader.js        Claude reads the headlines (Anthropic SDK, structured output)
 lib/desk.js          F&O desk on the server: chain recorder, IV history, option sweep, futures, NSE participants,
                      risk alerts, trade journal
 public/index.html    The app
 public/js/app.js     Screens and interaction
+public/js/news.js    News screen: Index movers, Stocks in the news, Market headlines
 public/js/desk.js    Strategy builder, Volatility, OI & futures, Positions and Journal screens
 public/js/ui.js      Shared DOM, number and date helpers
 public/js/analytics.js  Indicators, scans, sentiment, picks, volume profile, order blocks, treemap layout, and
@@ -239,7 +273,8 @@ public/js/analytics.js  Indicators, scans, sentiment, picks, volume profile, ord
 public/js/charts.js  Canvas charts: candlesticks with order-block zones, session fan, gauge, sparklines, line, payoff
 public/js/data.js    Live API client with simulated fallback
 public/js/demo.js    Simulated market for offline use
-public/universe.json Sectors and indices
+public/universe.json Sectors and indices, with Nifty 50 and Bank Nifty weights
+public/stock-names.json  Company names for matching headlines
 public/backtest-stocks.json  The last stock backtest's summary, shown on Stock picks
 test/                node --test suites (npm test)
 ```
