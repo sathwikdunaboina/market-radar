@@ -4,3 +4,10 @@ node_modules/
 .DS_Store
 .upstox-token.json
 .upstox-instruments.json
+.iv-history.json
+.oi-history.json
+.participants.json
+.risk-alerts.json
+.journal.json
+*.tmp
+backtest-*.json

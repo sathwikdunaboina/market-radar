@@ -275,10 +275,11 @@ export function sentiment(c, { breadth = null, options = null } = {}) {
 // ---------- options ----------
 // chain.strikes: [{k, ceOI, peOI, ceChg, peChg}]
 // One option-chain strike: open interest, change in OI, volume, last price, its change and implied volatility
-// (in %) for the call (ce) and the put (pe). Missing numbers become null.
+// (in %) for the call (ce) and the put (pe), plus each contract's instrument key when the source gives one (Upstox).
+// Missing numbers become null.
 export function chainRow(k, ce = {}, pe = {}) {
   const n = (x) => (Number.isFinite(x) ? x : null);
-  const side = (o, p) => ({ [p + 'OI']: n(o.oi) || 0, [p + 'Chg']: n(o.chg) || 0, [p + 'Vol']: n(o.vol), [p + 'Ltp']: n(o.ltp), [p + 'LtpChg']: n(o.ltpChg), [p + 'IV']: n(o.iv) });
+  const side = (o, p) => ({ [p + 'OI']: n(o.oi) || 0, [p + 'Chg']: n(o.chg) || 0, [p + 'Vol']: n(o.vol), [p + 'Ltp']: n(o.ltp), [p + 'LtpChg']: n(o.ltpChg), [p + 'IV']: n(o.iv), ...(o.key ? { [p + 'Key']: o.key } : {}) });
   return { k, ...side(ce, 'ce'), ...side(pe, 'pe') };
 }
 
@@ -596,6 +597,338 @@ export function flowRead(x, rules = FLOW_RULES, obRules = OB_RULES) {
   const obFit = ob ? (ob.status === 'in' ? 1 : ob.status === 'near' ? 2 / 3 : 0) : 0;
   const score = dir ? Math.round(100 * (0.5 * (avail ? agree / avail : 0) + 0.2 * Math.min(1, Math.abs(pct) / 3) + 0.15 * Math.min(1, (x.rvol || 0) / 2) + 0.15 * obFit)) : 0;
   return { sym: x.sym, dir, pct, price, score, agree, avail, sig, prof, vwap: vw, oiChg, buildup: bu, blocks, ob };
+}
+
+// ---------- options desk: Greeks, implied volatility, strategies, volatility, futures ----------
+const npdf = (x) => Math.exp(-x * x / 2) / 2.5066282746310002;
+const YEAR = 365 * 86400000;
+// Close of trading on an expiry date ("2026-12-29"), and years left to it from t (zero or less once it has passed).
+export const expiryTime = (expiry) => Date.parse(expiry + 'T15:30:00+05:30');
+export const yearsLeft = (expiry, t) => (expiryTime(expiry) - t) / YEAR;
+// Black-Scholes value and Greeks of one option, per unit of the underlying. T in years, v a fraction (0.14 = 14%).
+// theta is the change in value per calendar day; vega the change for one point of IV (14% to 15%).
+export function bsGreeks(S, K, T, v, call) {
+  if (!(S > 0 && K > 0 && T > 0 && v > 0)) {
+    const itm = call ? S > K : S < K;
+    return { price: Math.max(0, call ? S - K : K - S), delta: itm ? (call ? 1 : -1) : 0, gamma: 0, theta: 0, vega: 0 };
+  }
+  const rt = Math.sqrt(T), sq = v * rt, d1 = (Math.log(S / K) + (RATE + v * v / 2) * T) / sq, d2 = d1 - sq, df = Math.exp(-RATE * T), pd = npdf(d1);
+  const price = call ? S * ncdf(d1) - K * df * ncdf(d2) : K * df * ncdf(-d2) - S * ncdf(-d1);
+  const thetaY = -S * pd * v / (2 * rt) + (call ? -RATE * K * df * ncdf(d2) : RATE * K * df * ncdf(-d2));
+  return { price, delta: call ? ncdf(d1) : ncdf(d1) - 1, gamma: pd / (S * sq), theta: thetaY / 365, vega: S * pd * rt / 100 };
+}
+// The volatility (a fraction) at which Black-Scholes gives `price`; NaN when the price is at or below what the
+// option is worth with no time value, or the inputs are missing.
+export function impliedVol(price, S, K, T, call) {
+  if (!(price > 0 && S > 0 && K > 0 && T > 0)) return NaN;
+  const df = Math.exp(-RATE * T), floor = Math.max(0, call ? S - K * df : K * df - S);
+  if (price <= floor + 1e-9 || bsPrice(S, K, T, 5, call) < price) return NaN;
+  let lo = 0.001, hi = 5;
+  for (let i = 0; i < 100 && hi - lo > 1e-7; i++) { const mid = (lo + hi) / 2; if (bsPrice(S, K, T, mid, call) > price) hi = mid; else lo = mid; }
+  return (lo + hi) / 2;
+}
+
+// ---- chain helpers ----
+// Index of the strike nearest `spot` in rows sorted by strike.
+export function atmIndex(rows, spot) {
+  let ai = 0;
+  rows.forEach((r, i) => { if (Math.abs(r.k - spot) < Math.abs(rows[ai].k - spot)) ai = i; });
+  return ai;
+}
+const chainSpot = (ch) => (ch && ch.underlying > 0 ? ch.underlying : NaN);
+const sortedRows = (ch) => [...((ch && ch.strikes) || [])].sort((a, b) => a.k - b.k);
+// One side's IV in %: the chain's own figure, else implied from its last price.
+export function sideIv(r, side, spot, T) {
+  const iv = r[side + 'IV'];
+  if (iv > 0) return iv;
+  const v = impliedVol(r[side + 'Ltp'], spot, r.k, T, side === 'ce');
+  return Number.isFinite(v) ? v * 100 : NaN;
+}
+// At-the-money straddle and IV of a chain: the strike nearest spot, its call and put prices, and their average IV in %.
+export function atmStats(ch, now = Date.now()) {
+  const rows = sortedRows(ch), spot = chainSpot(ch);
+  if (!rows.length || !(spot > 0)) return null;
+  const r = rows[atmIndex(rows, spot)], T = Math.max(1 / (365 * 24), yearsLeft(ch.expiry, now));
+  const ivs = [sideIv(r, 'ce', spot, T), sideIv(r, 'pe', spot, T)].filter((x) => x > 0);
+  const ce = r.ceLtp > 0 ? r.ceLtp : NaN, pe = r.peLtp > 0 ? r.peLtp : NaN;
+  return { k: r.k, spot, ce, pe, straddle: ce + pe, iv: ivs.length ? ivs.reduce((a, b) => a + b, 0) / ivs.length : NaN, days: T * 365, expiry: ch.expiry };
+}
+// One standard deviation of the underlying's move over `days` calendar days at `ivPct` (about a 68% chance of
+// finishing inside, under the model).
+export const expectedMove = (spot, ivPct, days) => spot * (ivPct / 100) * Math.sqrt(Math.max(0, days) / 365);
+// IV across strikes. calls and puts: [[strike, IV %]]; otm: the out-of-the-money side at each strike (puts below spot,
+// calls above), which is where the skew shows. rr25: IV of the 25-delta put minus the 25-delta call, in points
+// (positive: downside protection costs more than upside).
+export function ivSmile(ch, now = Date.now()) {
+  const rows = sortedRows(ch), spot = chainSpot(ch);
+  if (!rows.length || !(spot > 0)) return null;
+  const T = Math.max(1 / (365 * 24), yearsLeft(ch.expiry, now)), calls = [], puts = [], otm = [];
+  let p25 = null, c25 = null;
+  for (const r of rows) {
+    const ci = sideIv(r, 'ce', spot, T), pi = sideIv(r, 'pe', spot, T);
+    if (ci > 0) calls.push([r.k, ci]);
+    if (pi > 0) puts.push([r.k, pi]);
+    const o = r.k < spot ? pi : ci;
+    if (o > 0) otm.push([r.k, o]);
+    if (r.k < spot && pi > 0) { const d = Math.abs(bsDelta(spot, r.k, T, pi / 100, false) + 0.25); if (!p25 || d < p25.d) p25 = { d, k: r.k, iv: pi }; }
+    if (r.k > spot && ci > 0) { const d = Math.abs(bsDelta(spot, r.k, T, ci / 100, true) - 0.25); if (!c25 || d < c25.d) c25 = { d, k: r.k, iv: ci }; }
+  }
+  return { spot, calls, puts, otm, p25, c25, rr25: p25 && c25 ? p25.iv - c25.iv : NaN };
+}
+// Where a value sits in its own history: rank (0 at the lowest, 100 at the highest) and percentile (% of past values
+// below it). values: the history, without the current value.
+export function ivRank(values, now) {
+  const v = (values || []).filter((x) => Number.isFinite(x) && x > 0);
+  if (v.length < 2 || !(now > 0)) return null;
+  const lo = Math.min(...v, now), hi = Math.max(...v, now);
+  return { rank: hi > lo ? ((now - lo) / (hi - lo)) * 100 : 50, pct: (v.filter((x) => x < now).length / v.length) * 100, lo, hi, n: v.length };
+}
+// Annualised volatility (%) of daily closes over the last n returns; series: the same at every day with n behind it.
+export function histVol(closes, n = 20) {
+  const s = hvSeries(closes, n);
+  return s.length ? s[s.length - 1] : NaN;
+}
+export function hvSeries(closes, n = 20) {
+  const r = [];
+  for (let i = 1; i < closes.length; i++) if (closes[i] > 0 && closes[i - 1] > 0) r.push(Math.log(closes[i] / closes[i - 1]));
+  const out = [];
+  for (let i = n; i <= r.length; i++) {
+    const w = r.slice(i - n, i), m = mean(w), varc = w.reduce((a, x) => a + (x - m) ** 2, 0) / (n - 1);
+    out.push(Math.sqrt(varc * 252) * 100);
+  }
+  return out;
+}
+
+// ---- strategies ----
+// A leg: {type: 'CE' | 'PE' | 'FUT', side: 1 (buy) or -1 (sell), k: strike, expiry, lots, lot: units per lot,
+// price: entry price per unit, iv: % used to price the option before expiry}. Quantities are lots × lot.
+export const legQty = (l) => l.side * (l.lots || 0) * (l.lot || 1);
+// Value per unit if the underlying were at S at time t; ivShift moves every leg's IV by that many points.
+export function legValue(l, S, t, ivShift = 0) {
+  const T = yearsLeft(l.expiry, t);
+  if (l.type === 'FUT') return S * Math.exp(RATE * Math.max(0, T));
+  const call = l.type === 'CE';
+  if (!(T > 0)) return Math.max(0, call ? S - l.k : l.k - S);
+  return bsPrice(S, l.k, T, Math.max(0.5, (l.iv || 15) + ivShift) / 100, call);
+}
+export const strategyPnl = (legs, S, t, ivShift = 0) => legs.reduce((a, l) => a + legQty(l) * (legValue(l, S, t, ivShift) - l.price), 0);
+// The earliest expiry among the legs: the payoff "at expiry" is taken then (later legs still carry time value).
+export const firstExpiry = (legs) => legs.map((l) => l.expiry).filter(Boolean).sort()[0] || null;
+// Net Greeks in money: delta in units of the underlying, gamma per unit move, theta in ₹ per day, vega in ₹ per IV point.
+export function strategyGreeks(legs, S, t, ivShift = 0) {
+  const g = { delta: 0, gamma: 0, theta: 0, vega: 0 };
+  for (const l of legs) {
+    const q = legQty(l);
+    if (l.type === 'FUT') { g.delta += q; continue; }
+    const x = bsGreeks(S, l.k, Math.max(0, yearsLeft(l.expiry, t)), Math.max(0.5, (l.iv || 15) + ivShift) / 100, l.type === 'CE');
+    g.delta += q * x.delta; g.gamma += q * x.gamma; g.theta += q * x.theta; g.vega += q * x.vega;
+  }
+  return g;
+}
+// P&L across underlying prices from lo to hi: at the first expiry, and at time t (now or a chosen later date).
+export function payoffCurve(legs, { lo, hi, n = 200, t, ivShift = 0 }) {
+  const tE = expiryTime(firstExpiry(legs)), xs = [], atExp = [], atT = [];
+  for (let i = 0; i <= n; i++) {
+    const S = lo + ((hi - lo) * i) / n;
+    xs.push(S); atExp.push(strategyPnl(legs, S, tE)); atT.push(strategyPnl(legs, S, Math.min(t, tE), ivShift));
+  }
+  return { xs, atExp, atT };
+}
+// What a strategy can make or lose at the first expiry, where it breaks even, its chance of profit and its Greeks now.
+// iv: the volatility (%) for the chance of profit, usually the at-the-money IV; the underlying is taken as lognormal.
+export function strategyStats(legs, { spot, now = Date.now(), iv = 15 }) {
+  const live = legs.filter((l) => l.lots > 0 && l.lot > 0 && Number.isFinite(l.price));
+  if (!live.length || !(spot > 0)) return null;
+  const exp = firstExpiry(live), tE = expiryTime(exp), f = (S) => strategyPnl(live, S, tE);
+  const pts = new Set([0, spot]);
+  for (const l of live) if (l.k > 0) pts.add(l.k);
+  for (let i = 0; i <= 800; i++) pts.add(spot * (0.5 + i / 800));
+  for (let i = 0; i <= 200; i++) pts.add(spot * 3 * (i / 200));
+  const xs = [...pts].sort((a, b) => a - b), ys = xs.map(f);
+  let maxP = -Infinity, maxL = Infinity;
+  for (const y of ys) { maxP = Math.max(maxP, y); maxL = Math.min(maxL, y); }
+  const slope = f(spot * 5) - f(spot * 4), eps = 1e-6 * Math.max(1, Math.abs(maxP), Math.abs(maxL));
+  const breakevens = [];
+  for (let i = 1; i < xs.length; i++) {
+    const a = ys[i - 1], b = ys[i];
+    if (a === 0 && i === 1) continue;
+    if ((a < 0 && b >= 0) || (a > 0 && b <= 0)) {
+      const x = b === 0 ? xs[i] : xs[i - 1] + ((xs[i] - xs[i - 1]) * a) / (a - b);
+      if (!breakevens.length || x - breakevens[breakevens.length - 1] > spot * 1e-4) breakevens.push(x);
+    }
+  }
+  // Chance of profit: probability mass of the price ranges between breakevens where the payoff is positive.
+  const T = Math.max(1 / (365 * 24), yearsLeft(exp, now)), v = Math.max(0.5, iv) / 100, sd = v * Math.sqrt(T);
+  const cdf = (x) => (x <= 0 ? 0 : x === Infinity ? 1 : ncdf((Math.log(x / spot) - (RATE - v * v / 2) * T) / sd));
+  const bounds = [0, ...breakevens, Infinity];
+  let pop = 0;
+  for (let i = 1; i < bounds.length; i++) {
+    const a = bounds[i - 1], b = bounds[i], mid = b === Infinity ? Math.max(a * 1.5, spot * 3) : (a + b) / 2;
+    if (f(mid) > 0) pop += cdf(b) - cdf(a);
+  }
+  const net = live.filter((l) => l.type !== 'FUT').reduce((a, l) => a + legQty(l) * l.price, 0);
+  return {
+    expiry: exp, net, debit: net > 0, maxProfit: maxP, maxLoss: maxL, profitUnlimited: slope > eps, lossUnlimited: slope < -eps,
+    breakevens, pop: pop * 100, greeks: strategyGreeks(live, spot, now), rr: maxL < 0 && slope >= -eps && slope <= eps ? maxP / -maxL : NaN,
+  };
+}
+// Lots to trade: as many as the risk budget (capital × riskPct %) allows at the loss per lot, and as the capital
+// allows at the margin per lot; the smaller wins.
+export function sizeLots({ capital, riskPct, lossPerLot, marginPerLot }) {
+  const budget = (capital * riskPct) / 100;
+  const byRisk = lossPerLot > 0 ? Math.floor(budget / lossPerLot) : Infinity, byMargin = marginPerLot > 0 ? Math.floor(capital / marginPerLot) : Infinity;
+  const lots = Math.min(byRisk, byMargin);
+  return { budget, byRisk, byMargin, lots: Number.isFinite(lots) ? Math.max(0, lots) : 0, limit: !Number.isFinite(lots) ? '' : byRisk <= byMargin ? 'risk' : 'margin' };
+}
+// Ready-made strategies. Each leg: [side, type, offset], the offset in steps of w strikes from the money, where w
+// follows the at-the-money straddle so wings sit a sensible distance away on any underlying.
+export const STRATEGIES = [
+  { id: 'long-call', name: 'Long call', view: 'Bullish', legs: [[1, 'CE', 0]] },
+  { id: 'bull-call', name: 'Bull call spread', view: 'Bullish', legs: [[1, 'CE', 0], [-1, 'CE', 1]] },
+  { id: 'bull-put', name: 'Bull put spread', view: 'Bullish', legs: [[-1, 'PE', 0], [1, 'PE', -1]] },
+  { id: 'short-put', name: 'Short put', view: 'Bullish', legs: [[-1, 'PE', -1]] },
+  { id: 'long-put', name: 'Long put', view: 'Bearish', legs: [[1, 'PE', 0]] },
+  { id: 'bear-put', name: 'Bear put spread', view: 'Bearish', legs: [[1, 'PE', 0], [-1, 'PE', -1]] },
+  { id: 'bear-call', name: 'Bear call spread', view: 'Bearish', legs: [[-1, 'CE', 0], [1, 'CE', 1]] },
+  { id: 'short-call', name: 'Short call', view: 'Bearish', legs: [[-1, 'CE', 1]] },
+  { id: 'short-straddle', name: 'Short straddle', view: 'Range-bound', legs: [[-1, 'CE', 0], [-1, 'PE', 0]] },
+  { id: 'short-strangle', name: 'Short strangle', view: 'Range-bound', legs: [[-1, 'CE', 1], [-1, 'PE', -1]] },
+  { id: 'iron-condor', name: 'Iron condor', view: 'Range-bound', legs: [[-1, 'CE', 1], [1, 'CE', 2], [-1, 'PE', -1], [1, 'PE', -2]] },
+  { id: 'iron-fly', name: 'Iron butterfly', view: 'Range-bound', legs: [[-1, 'CE', 0], [-1, 'PE', 0], [1, 'CE', 1], [1, 'PE', -1]] },
+  { id: 'long-straddle', name: 'Long straddle', view: 'Big move', legs: [[1, 'CE', 0], [1, 'PE', 0]] },
+  { id: 'long-strangle', name: 'Long strangle', view: 'Big move', legs: [[1, 'CE', 1], [1, 'PE', -1]] },
+];
+// A leg at strike k from a chain, priced at its last price and IV (implied when the chain gives none).
+export function chainLeg(ch, k, type, side, { lots = 1, lot = 1, now = Date.now() } = {}) {
+  const rows = sortedRows(ch), spot = chainSpot(ch), r = rows.find((x) => x.k === k);
+  if (type === 'FUT') return { type, side, k: null, expiry: ch.expiry, lots, lot, price: +(spot * Math.exp(RATE * Math.max(0, yearsLeft(ch.expiry, now)))).toFixed(2), iv: null };
+  if (!r) return null;
+  const p = type === 'CE' ? 'ce' : 'pe', T = Math.max(1 / (365 * 24), yearsLeft(ch.expiry, now)), iv = sideIv(r, p, spot, T);
+  const price = r[p + 'Ltp'] > 0 ? r[p + 'Ltp'] : roundTick(bsPrice(spot, k, T, (iv > 0 ? iv : 15) / 100, type === 'CE'));
+  return { type, side, k, expiry: ch.expiry, lots, lot, price, iv: iv > 0 ? +iv.toFixed(2) : null, key: r[p + 'Key'] || null };
+}
+// The legs of a ready-made strategy on a chain.
+export function buildStrategy(id, ch, { lots = 1, lot = 1, now = Date.now() } = {}) {
+  const st = STRATEGIES.find((s) => s.id === id), rows = sortedRows(ch), a = atmStats(ch, now);
+  if (!st || !a) return [];
+  const ai = atmIndex(rows, a.spot), gap = rows.length > 1 ? (rows[rows.length - 1].k - rows[0].k) / (rows.length - 1) : 1;
+  const w = Math.max(1, Math.min(10, Math.round((Number.isFinite(a.straddle) ? a.straddle : a.spot * 0.01) / gap / 1.5)));
+  return st.legs.map(([side, type, off]) => chainLeg(ch, rows[Math.max(0, Math.min(rows.length - 1, ai + off * w))].k, type, side, { lots, lot, now })).filter(Boolean);
+}
+
+// ---- gamma exposure (an estimate) ----
+// Gamma by strike in ₹ per 1% move of the underlying, taking call OI as adding gamma and put OI as removing it: the
+// usual convention, which assumes option sellers hold the other side of buyers. Positioning in India is not public by
+// strike, so treat the levels as rough. mult turns the chain's OI into units (the lot size when OI is in contracts).
+// flip: the price nearest spot where the total changes sign.
+export function gammaExposure(ch, { now = Date.now(), mult = 1, span = 0.06 } = {}) {
+  const rows = sortedRows(ch), spot = chainSpot(ch);
+  if (!rows.length || !(spot > 0)) return null;
+  const T = Math.max(1 / (365 * 24), yearsLeft(ch.expiry, now));
+  const ivs = rows.map((r) => [sideIv(r, 'ce', spot, T), sideIv(r, 'pe', spot, T)]);
+  const fill = (x, i) => (x > 0 ? x : ivs[i].find((y) => y > 0) || 15);
+  const at = (S, r, i) => {
+    const gc = bsGreeks(S, r.k, T, fill(ivs[i][0], i) / 100, true).gamma, gp = bsGreeks(S, r.k, T, fill(ivs[i][1], i) / 100, false).gamma;
+    const m = S * S * 0.01 * mult;
+    return [gc * (r.ceOI || 0) * m, -gp * (r.peOI || 0) * m];
+  };
+  const out = rows.map((r, i) => { const [c, p] = at(spot, r, i); return { k: r.k, call: c, put: p, net: c + p }; });
+  const total = (S) => rows.reduce((a, r, i) => { const [c, p] = at(S, r, i); return a + c + p; }, 0);
+  let flip = null, prev = null;
+  for (let j = 0; j <= 240; j++) {
+    const S = spot * (1 - span + (2 * span * j) / 240), g = total(S);
+    if (prev && Math.sign(g) !== Math.sign(prev.g) && g !== 0) {
+      const x = prev.S + ((S - prev.S) * prev.g) / (prev.g - g);
+      if (!flip || Math.abs(x - spot) < Math.abs(flip - spot)) flip = x;
+    }
+    prev = { S, g };
+  }
+  const byMax = (key, sgn) => out.reduce((b, r) => (sgn * r[key] > sgn * (b ? b[key] : 0) ? r : b), null);
+  const cw = byMax('call', 1), pw = byMax('put', -1);
+  return { rows: out, net: out.reduce((a, r) => a + r.net, 0), flip, callWall: cw && cw.k, putWall: pw && pw.k, spot };
+}
+
+// ---- unusual options activity ----
+// Contracts trading far out of line with the rest of their chain today. A contract counts when enough money changed
+// hands (turnover ≥ minTurnover) and either its OI jumped (added ≥ oiJump × yesterday's OI, and at least 5% of the
+// biggest OI on its side) or its volume is ≥ volX times the median of the ten strikes around it.
+// Score out of 100: the OI jump (45, full at +150%), the volume multiple (35, full at 10x) and turnover (20, full at
+// ₹10 crore). units: 'qty' when the chain reports OI and volume in units (Upstox), 'contracts' when in lots (NSE).
+export const UOA_RULES = { oiJump: 0.5, volX: 4, minTurnover: 2e6, minScore: 40 };
+export function unusualOptions(ch, { sym = '', lot = 1, units = 'qty', rules = UOA_RULES } = {}) {
+  const rows = sortedRows(ch), spot = chainSpot(ch), mul = units === 'contracts' ? lot || 1 : 1, out = [];
+  if (!rows.length) return out;
+  for (const p of ['ce', 'pe']) {
+    const maxOi = Math.max(0, ...rows.map((r) => r[p + 'OI'] || 0));
+    rows.forEach((r, i) => {
+      const vol = r[p + 'Vol'] || 0, ltp = r[p + 'Ltp'] || 0, oi = r[p + 'OI'] || 0, chg = r[p + 'Chg'] || 0;
+      if (!(vol > 0 && ltp > 0)) return;
+      const turnover = vol * ltp * mul;
+      if (turnover < rules.minTurnover) return;
+      const near = rows.slice(Math.max(0, i - 5), i + 6).filter((x) => x !== r).map((x) => x[p + 'Vol'] || 0).sort((a, b) => a - b);
+      const med = near.length ? near[Math.floor(near.length / 2)] : 0, volX = med > 0 ? vol / med : 10;
+      const prior = oi - chg, oiPct = prior > 0 ? chg / prior : chg > 0 ? 10 : 0;
+      const jump = oiPct >= rules.oiJump && chg >= 0.05 * maxOi, spike = volX >= rules.volX;
+      if (!jump && !spike) return;
+      const score = Math.round(45 * Math.min(1, Math.max(0, oiPct) / 1.5) + 35 * Math.min(1, Math.log(Math.max(1, volX)) / Math.log(10)) + 20 * Math.min(1, Math.log10(Math.max(1, turnover / 1e6)) / 2));
+      if (score < rules.minScore) return;
+      const bu = oiBuildup(r[p + 'LtpChg'], chg);
+      out.push({ sym: sym || ch.symbol, k: r.k, side: p === 'ce' ? 'CE' : 'PE', expiry: ch.expiry, ltp, ltpChg: r[p + 'LtpChg'], oi, chg, oiPct: oiPct * 100, vol, volX, turnover, score, jump, spike,
+        buildup: bu ? bu.label : '', moneyness: spot > 0 ? ((r.k / spot) - 1) * 100 : NaN, spot });
+    });
+  }
+  return out.sort((a, b) => b.score - a.score || b.turnover - a.turnover);
+}
+
+// ---- futures ----
+// Basis (futures minus spot), the same in %, and annualised cost of carry over `days` to expiry.
+export function carry(fut, spot, days) {
+  if (!(fut > 0 && spot > 0)) return null;
+  const basis = fut - spot, basisPct = (fut / spot - 1) * 100;
+  return { basis, basisPct, annual: days > 0.5 ? (basisPct * 365) / days : NaN };
+}
+// Share of futures open interest already in later contracts: (next + far) / all, in %.
+export const rolloverPct = (near, next, far = 0) => { const all = (near || 0) + (next || 0) + (far || 0); return all > 0 ? (((next || 0) + (far || 0)) / all) * 100 : NaN; };
+// NSE participant-wise open interest, one day: {date, rows: {FII: {futIdxLong, futIdxShort, ...}, ...}}. Per participant:
+// index futures long, short, long share (%) and net; index call and put positions net of writing.
+export function participantView(day) {
+  const out = {};
+  for (const [who, r] of Object.entries((day && day.rows) || {})) {
+    const L = r.futIdxLong || 0, Sh = r.futIdxShort || 0;
+    out[who] = { long: L, short: Sh, longPct: L + Sh ? (L / (L + Sh)) * 100 : NaN, net: L - Sh, callNet: (r.ceIdxLong || 0) - (r.ceIdxShort || 0), putNet: (r.peIdxLong || 0) - (r.peIdxShort || 0), stkNet: (r.futStkLong || 0) - (r.futStkShort || 0) };
+  }
+  return out;
+}
+
+// ---- trade journal ----
+// A trade: {id, date: '2026-12-10', time: '10:42', sym, setup, side: 'long' | 'short', qty, entry, exit, fees, pnl?, notes}.
+// P&L is (exit − entry) × qty for a long, the reverse for a short, less fees; a pnl given on the trade wins.
+export function tradePnl(t) {
+  if (Number.isFinite(t.pnl)) return t.pnl;
+  if (!Number.isFinite(t.entry) || !Number.isFinite(t.exit) || !(t.qty > 0)) return NaN;
+  return (t.exit - t.entry) * t.qty * (t.side === 'short' ? -1 : 1) - (t.fees || 0);
+}
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+export function journalStats(trades) {
+  const done = trades.map((t) => ({ ...t, net: tradePnl(t) })).filter((t) => Number.isFinite(t.net)).sort((a, b) => (a.date + (a.time || '')).localeCompare(b.date + (b.time || '')));
+  const wins = done.filter((t) => t.net > 0), losses = done.filter((t) => t.net <= 0);
+  const gw = wins.reduce((a, t) => a + t.net, 0), gl = -losses.reduce((a, t) => a + t.net, 0);
+  let cum = 0, peak = 0, dd = 0;
+  const curve = done.map((t) => { cum += t.net; peak = Math.max(peak, cum); dd = Math.max(dd, peak - cum); return [t.date, cum, t]; });
+  const group = (keyOf, order) => {
+    const m = new Map();
+    for (const t of done) { const k = keyOf(t); if (k == null || k === '') continue; const g = m.get(k) || { key: k, n: 0, wins: 0, net: 0 }; g.n++; g.net += t.net; if (t.net > 0) g.wins++; m.set(k, g); }
+    const list = [...m.values()].map((g) => ({ ...g, winRate: (g.wins / g.n) * 100 }));
+    return order ? list.sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key)) : list.sort((a, b) => b.n - a.n || b.net - a.net);
+  };
+  const dow = (t) => WEEKDAYS[new Date(t.date + 'T00:00:00Z').getUTCDay()];
+  const hour = (t) => (/^\d{1,2}:/.test(t.time || '') ? String(t.time).padStart(5, '0').slice(0, 2) + ':00' : null);
+  return {
+    n: done.length, wins: wins.length, losses: losses.length, winRate: done.length ? (wins.length / done.length) * 100 : NaN, net: gw - gl,
+    avgWin: wins.length ? gw / wins.length : NaN, avgLoss: losses.length ? -gl / losses.length : NaN,
+    profitFactor: gl > 0 ? gw / gl : gw > 0 ? Infinity : NaN, expectancy: done.length ? (gw - gl) / done.length : NaN, maxDrawdown: dd, curve,
+    bySetup: group((t) => t.setup || 'No setup'), byDay: group(dow, WEEKDAYS), byHour: group(hour, null).sort((a, b) => a.key.localeCompare(b.key)),
+  };
 }
 
 // ---------- treemap ----------

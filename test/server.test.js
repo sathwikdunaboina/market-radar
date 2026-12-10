@@ -1,15 +1,19 @@
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
+import os from 'node:os';
+import path from 'node:path';
+import { rmSync } from 'node:fs';
 import * as bot from '../lib/bot.js';
 
 process.env.NO_FETCH = '1';
 process.env.PORT = '18765';
+for (const k of ['IV_HISTORY_FILE', 'OI_HISTORY_FILE', 'PARTICIPANTS_FILE', 'RISK_ALERTS_FILE', 'JOURNAL_FILE']) process.env[k] = path.join(os.tmpdir(), `mr-test-${k}-${process.pid}.json`);
 const { start } = await import('../server.js');
+const srv = start();
+await new Promise((r) => srv.once('listening', r));
+after(() => new Promise((r) => { srv.closeAllConnections(); srv.close(r); for (const k of ['RISK_ALERTS_FILE', 'JOURNAL_FILE']) rmSync(process.env[k], { force: true }); }));
 
-test('server serves the app and answers the API without network', async (t) => {
-  const srv = start();
-  await new Promise((r) => srv.once('listening', r));
-  t.after(() => srv.close());
+test('server serves the app and answers the API without network', async () => {
   const base = 'http://127.0.0.1:18765';
   const h = await (await fetch(base + '/api/health')).json();
   assert.equal(h.ok, true);
@@ -23,6 +27,30 @@ test('server serves the app and answers the API without network', async (t) => {
   assert.equal((await fetch(base + '/api/crypto/klines?symbol=BTCUSDT')).status, 404, 'crypto is gone');
   const a = await (await fetch(base + '/api/alerts')).json();
   assert.deepEqual(a.alerts, []);
+});
+
+test('journal and risk alerts: saved through JSON requests from the app only', async () => {
+  const base = 'http://127.0.0.1:18765', H = { 'Content-Type': 'application/json', 'X-Market-Radar': '1' };
+  const post = (p, body, headers = H) => fetch(base + p, { method: 'POST', headers, body: JSON.stringify(body) });
+  assert.equal((await post('/api/journal', { date: '2026-12-10', sym: 'NIFTY' }, { 'Content-Type': 'text/plain' })).status, 403, 'a plain form post is refused');
+  assert.equal((await post('/api/journal', { date: 'yesterday', sym: 'NIFTY' })).status, 400);
+  const [saved] = await (await post('/api/journal', { date: '2026-12-10', time: '10:05', sym: 'nifty 26000 ce', setup: 'Index pick', qty: 65, entry: 120, exit: 150 })).json();
+  assert.equal(saved.sym, 'NIFTY 26000 CE'); assert.ok(saved.id);
+  await post('/api/journal', { ...saved, exit: 160 });
+  let list = (await (await fetch(base + '/api/journal')).json()).trades;
+  assert.equal(list.length, 1); assert.equal(list[0].exit, 160);
+  await fetch(base + '/api/journal?id=' + saved.id, { method: 'DELETE', headers: H });
+  list = (await (await fetch(base + '/api/journal')).json()).trades;
+  assert.equal(list.length, 0);
+  assert.equal((await post('/api/risk-alerts', { kind: 'spot-below' , value: 100 })).status, 400, 'a price alert needs a symbol');
+  const rule = await (await post('/api/risk-alerts', { kind: 'pnl-below', value: -5000, note: 'daily stop' })).json();
+  assert.equal(rule.active, true);
+  const r = await (await fetch(base + '/api/risk-alerts')).json();
+  assert.equal(r.rules.length, 1); assert.equal(r.connected, false); assert.ok(r.kinds['pnl-below']);
+  const off = await (await post('/api/risk-alerts', { id: rule.id, active: false })).json();
+  assert.equal(off.active, false);
+  assert.equal((await (await fetch(base + '/api/positions')).json()).connected, false);
+  assert.equal((await post('/api/margin', { legs: [{ key: 'NSE_FO|1', qty: 65, side: 1 }] })).status, 503, 'margin needs Upstox');
 });
 
 test('bot stays quiet on the first scan, then alerts on new breakouts', () => {

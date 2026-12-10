@@ -8,11 +8,12 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
-import { yahooChart, nseOptionChain, nseFnoSymbols, NSE_FNO_URL, mapLimit } from './lib/providers.js';
+import { yahooChart, nseOptionChain, nseFnoSymbols, NSE_FNO_URL, mapLimit, nseParticipantOi, NSE_PARTICIPANT_URL } from './lib/providers.js';
 import { Upstox } from './lib/upstox.js';
-import { onMarket, alertsSince } from './lib/bot.js';
+import { onMarket, alertsSince, notify } from './lib/bot.js';
 import { FlowBook } from './lib/flow.js';
-import { istDateKey, istParts, marketStatus, resample } from './public/js/analytics.js';
+import { ChainRecorder, IvHistory, OptionSweep, FuturesBook, Participants, RiskWatch, Journal, RISK_KINDS, sessionDate } from './lib/desk.js';
+import { istDateKey, istParts, marketStatus, resample, atmStats, atmIndex, yearsLeft } from './public/js/analytics.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUB = path.join(ROOT, 'public');
@@ -198,31 +199,30 @@ const flow = new FlowBook({
 });
 const flowSyms = () => (fnoGroup ? fnoGroup.stocks.filter((s) => STOCKS.includes(s)) : []);
 function syncFlow() {
+  sweep.setSource(up.ready ? 'upstox' : 'nse');
   if (market.source === 'yahoo' && env.YAHOO === 'off') return;
   flow.setSource(market.source); flow.setSymbols(flowSyms()); flow.start();
 }
-// Futures OI: the current figure from one batch quote a minute; the previous session's close once a day per contract,
-// fetched one a second in the background.
-const fut = { key: {}, prev: {}, day: '', quotedAt: 0, busy: false };
-async function refreshOi() {
-  if (fut.busy || !up.ready || market.source !== 'upstox') return;
-  fut.busy = true;
-  try {
-    const today = istDateKey(Date.now());
-    if (fut.day !== today) { fut.day = today; fut.key = {}; fut.prev = {}; }
-    for (const sym of flowSyms()) if (!(sym in fut.key)) fut.key[sym] = await up.futureKey(sym).catch(() => null);
-    const missing = flowSyms().find((sym) => fut.key[sym] && !(sym in fut.prev));
-    if (missing) {
-      fut.prev[missing] = NaN;
-      try { fut.prev[missing] = await up.prevOi(fut.key[missing]); } catch (e) { console.warn(`[flow] previous OI ${missing}: ${e.message}`); }
-    }
-    if (Date.now() - fut.quotedAt > (tradingHours() ? 60000 : 15 * 60000)) {
-      fut.quotedAt = Date.now();
-      const keys = [...new Set(Object.values(fut.key).filter(Boolean))], q = keys.length ? await up.quotes(keys) : new Map();
-      for (const sym of flowSyms()) { const r = q.get(fut.key[sym]); flow.setOi(sym, r && r.oi, fut.prev[sym]); }
-    } else for (const sym of flowSyms()) flow.setOi(sym, NaN, fut.prev[sym]);
-  } catch (e) { console.warn(`[flow] open interest: ${e.message}`); } finally { fut.busy = false; }
-}
+// Futures: every contract of each F&O stock and index quoted about once a minute (also the order-flow book's OI).
+const futures = new FuturesBook({
+  up, stocks: flowSyms, indices: () => universe.indices.filter((ix) => ix.upstox && ix.nse).map((ix) => ({ id: ix.id, key: ix.upstox })),
+  every: () => (tradingHours() ? 60000 : 15 * 60000), onOi: (sym, oi, prev) => flow.setOi(sym, oi, prev),
+});
+const lastClose = (kind, id) => { const c = market[kind][id]; return c && c.length ? c[c.length - 1][4] : NaN; };
+const spotOf = (sym) => (universe.indices.some((ix) => ix.id === sym) ? lastClose('indices', sym) : lastClose('stocks', sym));
+
+// ---------- F&O desk: option recorder, IV history, option sweep, participant OI, risk alerts, journal ----------
+const dataFile = (name, envName) => env[envName] || path.join(ROOT, name);
+const ivHist = new IvHistory(dataFile('.iv-history.json', 'IV_HISTORY_FILE'));
+const optionIndices = () => universe.indices.filter((ix) => !ix.tickerOnly && (ix.nse || up.ready)).map((ix) => ix.id);
+const recorder = new ChainRecorder({ getChain: (id) => optionChain(id), ids: optionIndices, every: () => (up.ready ? 60000 : 180000), file: dataFile('.oi-history.json', 'OI_HISTORY_FILE') });
+const sweep = new OptionSweep({
+  getChain: (sym, expiry) => optionChain(sym, expiry), syms: () => (env.SWEEP === 'off' ? [] : [...optionIndices(), ...flowSyms()]), ivHist,
+  gap: () => (+env.SWEEP_SECONDS > 0 ? +env.SWEEP_SECONDS * 1000 : !tradingHours() ? 60000 : up.ready ? 3000 : 20000),
+});
+const participants = new Participants({ fetchDay: (d) => nseParticipantOi(d, env.NSE_PARTICIPANT_URL || NSE_PARTICIPANT_URL), file: dataFile('.participants.json', 'PARTICIPANTS_FILE') });
+const risk = new RiskWatch({ file: dataFile('.risk-alerts.json', 'RISK_ALERTS_FILE'), getPositions: () => (up.ready ? up.positions() : null), spotOf, notify });
+const journal = new Journal(dataFile('.journal.json', 'JOURNAL_FILE'));
 
 let refreshing = null;
 function refreshMarket() {
@@ -319,6 +319,79 @@ async function optionChain(id, expiry) {
   return { ...(await cached(`o:${name}:${expiry || ''}`, 60000, () => nseOptionChain(name, { equity: !!stock, expiry }))), source: 'nse' };
 }
 
+// ATM straddle of one strike through today: Upstox candles of the call and the put, else the recorder's snapshots.
+async function straddleSeries(id, expiry, strike) {
+  const ch = await optionChain(id, expiry), rows = [...ch.strikes].sort((a, b) => a.k - b.k), a = atmStats(ch);
+  if (!a) throw Object.assign(new Error('No at-the-money strike in this chain.'), { status: 404 });
+  const ai = atmIndex(rows, a.spot), want = Number.isFinite(strike) ? rows.reduce((b, r) => (Math.abs(r.k - strike) < Math.abs(b.k - strike) ? r : b), rows[ai]) : rows[ai];
+  const strikes = rows.slice(Math.max(0, ai - 10), ai + 11).map((r) => r.k);
+  let pts = [], source = 'recorded';
+  if (ch.source === 'upstox' && want.ceKey && want.peKey) {
+    const [c, p] = await Promise.all([want.ceKey, want.peKey].map((k) => cached(`sc:${k}`, 30000, () => up.intradayToday(k, 5))));
+    const pe = new Map(p.map((x) => [x[0], x[4]]));
+    pts = c.filter((x) => pe.has(x[0])).map((x) => [x[0], x[4], pe.get(x[0]), null]);
+    source = 'upstox';
+    try { const sp = new Map((await intradayCandles(id, '5m')).candles.map((x) => [x[0], x[4]])); for (const q of pts) q[3] = sp.get(q[0]) ?? null; } catch { /* spot is optional */ }
+  }
+  if (!pts.length) {
+    for (const sn of recorder.series(id)) {
+      const i = sn.exp === ch.expiry ? sn.k.indexOf(want.k) : -1;
+      if (i >= 0 && sn.ceLtp[i] > 0 && sn.peLtp[i] > 0) pts.push([sn.t, sn.ceLtp[i], sn.peLtp[i], sn.spot]);
+    }
+    source = 'recorded';
+  }
+  return { symbol: id, expiry: ch.expiry, expiries: ch.expiries, strike: want.k, atm: rows[ai].k, strikes, spot: a.spot, lot: ch.lot || null, pts, source: pts.length ? source : ch.source };
+}
+// ATM IV and straddle for each upcoming expiry (at most eight; four from NSE, which limits scripted requests).
+async function termStructure(id) {
+  const first = await optionChain(id), now = Date.now();
+  const exps = [...new Set(first.expiries && first.expiries.length ? first.expiries : [first.expiry])].sort().filter((e) => yearsLeft(e, now) > 0).slice(0, first.source === 'nse' ? 4 : 8);
+  const points = [];
+  for (const e of exps) {
+    try {
+      const ch = e === first.expiry ? first : await optionChain(id, e), a = atmStats(ch, now);
+      if (a) points.push({ expiry: e, days: a.days, iv: a.iv, straddle: a.straddle, k: a.k, spot: a.spot });
+    } catch { /* skip an expiry that will not load */ }
+  }
+  return { symbol: id, source: first.source, points };
+}
+// India VIX daily closes for a year: [[date, close]].
+async function vixYear() {
+  return cached('vix1y:' + istDateKey(Date.now()), 6 * 3600e3, async () => {
+    const ix = universe.indices.find((x) => x.id === 'VIX');
+    let c = [];
+    if (up.ready && ix && ix.upstox) try { c = await up.daily(ix.upstox, 380); } catch (e) { console.warn(`[upstox] VIX history: ${e.message}`); }
+    if (!c.length && env.YAHOO !== 'off') c = (await yahooChart(ix ? ix.yahoo : '^INDIAVIX', { range: '1y', interval: '1d' })).candles;
+    return c.map((x) => [istDateKey(x[0]), x[4]]);
+  });
+}
+// Today's positions from Upstox with what each contract is (option, future or share) and the underlying's price.
+async function positionsData() {
+  if (!up.ready) return { connected: false, canLogin: up.canLogin, positions: [], spots: {} };
+  const list = await cached('positions', 3000, () => up.positions()), spots = {};
+  const ixOfKey = Object.fromEntries(universe.indices.filter((ix) => ix.upstox).map((ix) => [ix.upstox, ix.id]));
+  const out = [];
+  for (const p of list) {
+    let meta = null;
+    if (String(p.key).startsWith('NSE_FO')) {
+      const o = await up.optionMeta(p.key);
+      if (o) meta = { kind: 'option', ...o };
+      else { const f = await up.futureMeta(p.key); if (f) meta = { kind: 'future', underlying: ixOfKey[f.underlying] || f.underlying, expiry: f.expiry, lot: null }; }
+    } else if (String(p.key).startsWith('NSE_EQ')) meta = { kind: 'equity', underlying: (idOf[p.key] || {}).id || p.symbol };
+    if (meta && meta.underlying && !(meta.underlying in spots)) spots[meta.underlying] = spotOf(meta.underlying);
+    out.push({ ...p, meta });
+  }
+  return { connected: true, at: Date.now(), positions: out, spots };
+}
+// JSON bodies for the few write endpoints (journal, risk alerts, margin). The custom header keeps other websites
+// from posting here: a browser asks this server first, and it never agrees.
+async function readJson(req) {
+  if (!/json/.test(req.headers['content-type'] || '') || req.headers['x-market-radar'] !== '1') throw Object.assign(new Error('JSON requests from this app only'), { status: 403 });
+  let n = 0; const parts = [];
+  for await (const c of req) { n += c.length; if (n > 65536) throw Object.assign(new Error('request too large'), { status: 413 }); parts.push(c); }
+  try { return JSON.parse(Buffer.concat(parts).toString('utf8') || '{}'); } catch { throw Object.assign(new Error('bad JSON'), { status: 400 }); }
+}
+
 // ---------- HTTP ----------
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
 
@@ -365,6 +438,48 @@ async function api(req, res, url) {
     }
     case '/api/flow':
       return send(req, res, 200, { asOf: Date.now(), feed: up.status().feed, ...flow.toJSON() });
+    case '/api/margin': {
+      if (req.method !== 'POST') return send(req, res, 405, { error: 'POST only' });
+      const b = await readJson(req), legs = (Array.isArray(b.legs) ? b.legs : []).filter((l) => /^NSE_FO\|/.test(l.key || '') && +l.qty > 0).slice(0, 12);
+      if (!up.ready) return send(req, res, 503, { error: 'Log in to Upstox to get the exact margin.' });
+      if (!legs.length) return send(req, res, 400, { error: 'No contracts with Upstox instrument keys.' });
+      return send(req, res, 200, await up.margin(legs.map((l) => ({ key: l.key, qty: Math.round(+l.qty), side: +l.side > 0 ? 1 : -1 }))));
+    }
+    case '/api/straddle': {
+      const expiry = q.get('expiry') || undefined, strike = q.get('strike') ? +q.get('strike') : NaN;
+      if (expiry && !/^\d{4}-\d{2}-\d{2}$/.test(expiry)) return send(req, res, 400, { error: 'expiry must look like 2026-12-30' });
+      return send(req, res, 200, await straddleSeries(String(q.get('symbol') || 'NIFTY').toUpperCase(), expiry, strike));
+    }
+    case '/api/term': {
+      const id = String(q.get('symbol') || 'NIFTY').toUpperCase();
+      return send(req, res, 200, await cached(`term:${id}`, up.ready ? 120000 : 300000, () => termStructure(id)));
+    }
+    case '/api/vol': {
+      const id = String(q.get('symbol') || 'NIFTY').toUpperCase();
+      return send(req, res, 200, { symbol: id, hist: ivHist.get(id), vix: id === 'NIFTY' ? await vixYear().catch(() => []) : [], session: sessionDate() });
+    }
+    case '/api/oi-history': {
+      const id = String(q.get('symbol') || 'NIFTY').toUpperCase();
+      return send(req, res, 200, { symbol: id, day: recorder.day, every: up.ready ? 60 : 180, snaps: recorder.series(id), error: recorder.errors[id] || '' });
+    }
+    case '/api/sweep':
+      return send(req, res, 200, { asOf: Date.now(), ...sweep.toJSON() });
+    case '/api/futures':
+      return send(req, res, 200, futures.toJSON((sym, kind) => lastClose(kind === 'index' ? 'indices' : 'stocks', sym)));
+    case '/api/participants':
+      return send(req, res, 200, participants.toJSON());
+    case '/api/positions':
+      return send(req, res, 200, { ...(await positionsData()), pnl: risk.lastPnl });
+    case '/api/risk-alerts': {
+      if (req.method === 'POST') { const b = await readJson(req); return send(req, res, 200, b.id ? risk.update(b.id, b) : risk.add(b)); }
+      if (req.method === 'DELETE') { await readJson(req).catch(() => ({})); return send(req, res, 200, { removed: risk.remove(q.get('id')) }); }
+      return send(req, res, 200, { rules: risk.rules, kinds: RISK_KINDS, telegram: !!(env.TELEGRAM_BOT_TOKEN && env.TELEGRAM_CHAT_ID), connected: up.ready, checkedAt: risk.checkedAt, pnl: risk.lastPnl, error: risk.error });
+    }
+    case '/api/journal': {
+      if (req.method === 'POST') { const b = await readJson(req); return send(req, res, 200, (Array.isArray(b.trades) ? b.trades : [b]).slice(0, 500).map((t) => journal.upsert(t))); }
+      if (req.method === 'DELETE') { await readJson(req).catch(() => ({})); return send(req, res, 200, { removed: journal.remove(q.get('id')) }); }
+      return send(req, res, 200, { trades: journal.trades });
+    }
     case '/api/alerts':
       return send(req, res, 200, { alerts: alertsSince(+q.get('since') || 0) });
     default:
@@ -428,7 +543,9 @@ export function start() {
     // Load the F&O list before the first price fetch (waiting at most 20 s), so the first refresh covers it.
     Promise.race([loadFno(), new Promise((r) => setTimeout(r, 20000))]).finally(marketLoop);
     liveLoop();
-    setInterval(refreshOi, 1000).unref();
+    futures.start(); recorder.start(); sweep.start();
+    if (env.NSE_PARTICIPANT_URL !== 'off') participants.start();
+    setInterval(() => risk.check(), 10000).unref();
   }
   return server;
 }

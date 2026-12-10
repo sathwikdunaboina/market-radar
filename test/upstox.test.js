@@ -84,10 +84,10 @@ test('parse candles, quotes and option chain responses', () => {
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 function startServer(t, port, env) {
   const tmp = (name) => path.join(os.tmpdir(), `mr-${name}-${process.pid}-${port}.json`);
-  const files = { UPSTOX_TOKEN_FILE: tmp('token'), UPSTOX_INSTRUMENTS_CACHE: tmp('instruments') };
+  const files = { UPSTOX_TOKEN_FILE: tmp('token'), UPSTOX_INSTRUMENTS_CACHE: tmp('instruments'), IV_HISTORY_FILE: tmp('iv'), OI_HISTORY_FILE: tmp('oi'), PARTICIPANTS_FILE: tmp('part'), RISK_ALERTS_FILE: tmp('risk'), JOURNAL_FILE: tmp('journal') };
   const child = spawn(process.execPath, ['server.js'], {
     cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, PORT: String(port), YAHOO: 'off', UNIVERSE_FILE: path.join(ROOT, 'test/fixtures/universe.json'), UPSTOX_ACCESS_TOKEN: '', ...files, ...env },
+    env: { ...process.env, PORT: String(port), YAHOO: 'off', NSE_PARTICIPANT_URL: 'off', UNIVERSE_FILE: path.join(ROOT, 'test/fixtures/universe.json'), UPSTOX_ACCESS_TOKEN: '', ...files, ...env },
   });
   const srv = { log: '', files, base: `http://127.0.0.1:${port}` };
   child.stdout.on('data', (d) => (srv.log += d)); child.stderr.on('data', (d) => (srv.log += d));
@@ -162,6 +162,26 @@ test('log in through Upstox, then serve Upstox prices, candles and options', { t
   const no = await get('/api/options?symbol=ZZZ');
   assert.equal(no.status, 404); assert.match((await no.json()).error, /not in F&O/);
   assert.equal((await get('/api/options?symbol=NIFTY&expiry=next')).status, 400);
+
+  assert.equal(s1.strikes[0].ceKey, 'NSE_FO|C100', 'contract keys are kept for margin and candles');
+
+  // F&O desk: margin, positions, straddle candles, term structure, futures.
+  const H = { 'Content-Type': 'application/json', 'X-Market-Radar': '1' };
+  const mg = await (await get('/api/margin', { method: 'POST', headers: H, body: JSON.stringify({ legs: [{ key: 'NSE_FO|C26000', qty: 65, side: -1 }, { key: 'NSE_FO|C26100', qty: 65, side: 1 }, { key: 'bad', qty: 1, side: 1 }] }) })).json();
+  assert.deepEqual([mg.required, mg.final, mg.legs.length], [300000, 180000, 2]);
+  assert.deepEqual(fake.margins[0].map((x) => [x.instrument_key, x.quantity, x.transaction_type, x.product]), [['NSE_FO|C26000', 65, 'SELL', 'D'], ['NSE_FO|C26100', 65, 'BUY', 'D']]);
+  const pos = await j('/api/positions');
+  assert.equal(pos.connected, true); assert.equal(pos.positions.length, 2);
+  assert.deepEqual(pos.positions[0].meta, { kind: 'option', underlying: 'AAA', strike: 110, type: 'CE', expiry: istDateKey(Date.now() + 20 * DAY), lot: 500 });
+  assert.equal(pos.positions[1].meta.kind, 'future'); assert.equal(pos.positions[1].qty, -500);
+  assert.ok(pos.spots.AAA > 0);
+  const sd = await j('/api/straddle?symbol=NIFTY');
+  assert.equal(sd.source, 'upstox'); assert.equal(sd.strike, 26100); assert.equal(sd.pts.length, 2);
+  assert.ok(fake.paths.some((p) => /intraday\/NSE_FO%7CC26100\/minutes\/5$/.test(p)) && fake.paths.some((p) => /intraday\/NSE_FO%7CP26100\/minutes\/5$/.test(p)));
+  const tm = await j('/api/term?symbol=NIFTY');
+  assert.deepEqual(tm.points.map((x) => x.expiry), [near, far]);
+  const fu = await until(async () => { const f = await j('/api/futures'); return f.rows.length && f.rows.find((r) => r.sym === 'AAA' && r.contracts.length === 2 && r.contracts[0].oi) && f; });
+  assert.deepEqual(fu.rows.find((r) => r.sym === 'NIFTY').contracts.map((c) => c.expiry), [istDateKey(Date.now() + 20 * DAY)]);
 
   // The feed URL refuses connections, so the server must fall back to polling quotes.
   const h2 = await until(async () => { const h = await j('/api/health'); return h.upstox.feed === 'poll' && h; });

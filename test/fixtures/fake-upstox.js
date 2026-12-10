@@ -30,8 +30,10 @@ export function fakeUpstox({ stream = false } = {}) {
     { segment: 'NSE_EQ', instrument_type: 'EQ', trading_symbol: 'AAA', instrument_key: 'NSE_EQ|INE000A00001' },
     { segment: 'NSE_EQ', instrument_type: 'EQ', trading_symbol: 'BBB', instrument_key: 'NSE_EQ|INE000B00002' },
     { segment: 'NSE_FO', instrument_type: 'CE', trading_symbol: 'AAA 100 CE', instrument_key: 'NSE_FO|1' },
+    { segment: 'NSE_FO', instrument_type: 'CE', trading_symbol: 'AAA 110 CE', instrument_key: 'NSE_FO|11', underlying_key: 'NSE_EQ|INE000A00001', underlying_symbol: 'AAA', strike_price: 110, expiry: now + 20 * DAY, lot_size: 500 },
+    { segment: 'NSE_FO', instrument_type: 'FUT', trading_symbol: 'AAA FUT 26 JAN 27', instrument_key: 'NSE_FO|4', underlying_key: 'NSE_EQ|INE000A00001', underlying_type: 'EQUITY', underlying_symbol: 'AAA', expiry: now + 48 * DAY },
     { segment: 'NSE_FO', instrument_type: 'FUT', trading_symbol: 'AAA FUT 29 DEC 26', instrument_key: 'NSE_FO|2', underlying_key: 'NSE_EQ|INE000A00001', underlying_type: 'EQUITY', underlying_symbol: 'AAA', expiry: now + 20 * DAY },
-    { segment: 'NSE_FO', instrument_type: 'FUT', trading_symbol: 'NIFTY FUT 29 DEC 26', instrument_key: 'NSE_FO|3', underlying_key: 'NSE_INDEX|Nifty 50', underlying_type: 'INDEX', underlying_symbol: 'NIFTY' },
+    { segment: 'NSE_FO', instrument_type: 'FUT', trading_symbol: 'NIFTY FUT 29 DEC 26', instrument_key: 'NSE_FO|3', underlying_key: 'NSE_INDEX|Nifty 50', underlying_type: 'INDEX', underlying_symbol: 'NIFTY', expiry: now + 20 * DAY },
   ]));
   const srv = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://x'), p = decodeURIComponent(url.pathname);
@@ -78,8 +80,22 @@ export function fakeUpstox({ stream = false } = {}) {
       const spot = stockKey(k) ? 110 : 26100, ks = stockKey(k) ? [100, 105, 110, 115, 120] : [26000, 26050, 26100];
       const far = e === expiries[2] ? 2 : 1;
       return json(200, { status: 'success', data: ks.map((x, i) => ({ expiry: e, strike_price: x, underlying_spot_price: spot,
-        call_options: { market_data: { oi: 100 * (i + 1), prev_oi: 90, ltp: Math.max(1, spot - x) * far, close_price: 4, volume: 1000 + i }, option_greeks: { iv: 20 + i } },
-        put_options: { market_data: { oi: 300 - 50 * i, prev_oi: 100, ltp: Math.max(1, x - spot) * far, close_price: 0, volume: 2000 + i }, option_greeks: { iv: 0 } } })) });
+        call_options: { instrument_key: `NSE_FO|C${x}`, market_data: { oi: 100 * (i + 1), prev_oi: 90, ltp: Math.max(1, spot - x) * far, close_price: 4, volume: 1000 + i }, option_greeks: { iv: 20 + i } },
+        put_options: { instrument_key: `NSE_FO|P${x}`, market_data: { oi: 300 - 50 * i, prev_oi: 100, ltp: Math.max(1, x - spot) * far, close_price: 0, volume: 2000 + i }, option_greeks: { iv: 0 } } })) });
+    }
+    if (p === '/v2/charges/margin' && req.method === 'POST') {
+      let body = ''; req.on('data', (d) => (body += d));
+      return req.on('end', () => {
+        const ins = JSON.parse(body).instruments || [];
+        srv.margins.push(ins);
+        json(200, { status: 'success', data: { required_margin: 150000 * ins.length, final_margin: 90000 * ins.length, margins: ins.map((x) => ({ span_margin: 100000, exposure_margin: 50000, net_buy_premium: x.transaction_type === 'BUY' ? 2000 : 0, total_margin: 150000 })) } });
+      });
+    }
+    if (p === '/v2/portfolio/short-term-positions') {
+      return json(200, { status: 'success', data: [
+        { instrument_token: 'NSE_FO|11', tradingsymbol: 'AAA 110 CE', exchange: 'NFO', product: 'D', quantity: 500, average_price: 3, last_price: 4, close_price: 3.5, pnl: 500, realised: 0, unrealised: 500, day_buy_quantity: 500, buy_price: 3 },
+        { instrument_token: 'NSE_FO|2', tradingsymbol: 'AAA FUT', exchange: 'NFO', product: 'D', quantity: -500, average_price: 112, last_price: 112.2, pnl: -100, realised: 0, unrealised: -100, day_sell_quantity: 500, sell_price: 112 },
+      ] });
     }
     if (p === '/v3/feed/market-data-feed/authorize') {
       const ws = stream ? `ws://127.0.0.1:${srv.address().port}/feed` : 'ws://127.0.0.1:9/feed'; // port 9 refuses connections
@@ -87,7 +103,7 @@ export function fakeUpstox({ stream = false } = {}) {
     }
     json(404, { status: 'error', errors: [{ message: 'no route ' + p }] });
   });
-  srv.paths = [];
+  srv.paths = []; srv.margins = [];
   // A minimal WebSocket endpoint: record the subscription, then push protobuf ticks for every subscribed key.
   srv.subs = [];
   srv.on('upgrade', (req, sock) => {
