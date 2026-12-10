@@ -490,8 +490,8 @@ button.icard:hover{border-color:var(--axis);transform:translateY(-1px)}
 @media (max-width:1000px){.fl-top{grid-template-columns:minmax(0,1fr)}.fl-secs{max-height:none;display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr))}}
 @media (max-width:1180px){.icards{grid-template-columns:repeat(3,minmax(0,1fr))}.trio{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.trio>.panel:last-child{grid-column:1/-1}}
 @media (min-width:601px) and (max-width:1640px){.ti{display:none}.tabs a{padding:10px 10px}}
-@media (max-width:1360px){.tabs{order:3;flex-basis:100%}}
-@media (min-width:601px) and (max-width:960px){.tabs{padding-right:28px;-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 28px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 28px),transparent)}}
+@media (max-width:1420px){.tabs{order:3;flex-basis:100%}}
+@media (min-width:601px) and (max-width:989px){.tabs{padding-right:28px;-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 28px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 28px),transparent)}}
 @media (max-width:1000px){
   .head{grid-template-columns:minmax(0,1fr)}
   .figs{grid-template-columns:repeat(4,minmax(0,1fr))}

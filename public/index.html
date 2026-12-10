@@ -584,6 +584,14 @@
       <dt>Order flow</dt><dd>Every F&amp;O stock's session at once: a fan of intraday moves, volume by price with an estimated buy and sell split, order-block zones, futures build-up and a flow score out of 100. The full method is on the Order flow screen.</dd>
       <dt>Stock picks</dt><dd>The same rules applied to options on F&amp;O stocks, after a shortlist of the day's strongest F&amp;O movers. One strike per stock. Backtested on stocks with modelled premiums: the screen shows how the rules did.</dd>
       <dt>Trend ribbon</dt><dd>EMA of close with a trailing stop at an ATR(10) multiple. It only moves in the trend's direction; a close through it reverses the trend.</dd>
+      <dt>Strategy builder</dt><dd>Payoff at expiry and on a chosen date, breakevens, chance of profit (lognormal at the at-the-money IV), Greeks and, with Upstox, the exchange margin for a set of option legs. Prices are Black-Scholes at 6.5% a year.</dd>
+      <dt>Expected move</dt><dd>One standard deviation from the at-the-money IV: price × IV × √(days ÷ 365) to expiry, or ÷ √252 for one session. About two times in three the price ends inside it.</dd>
+      <dt>IV rank and percentile</dt><dd>Rank: where today's at-the-money IV sits between its low (0) and high (100) of the days recorded. Percentile: the share of those days it was lower. Nifty uses India VIX over a year.</dd>
+      <dt>Gamma levels</dt><dd>Estimated gamma per strike in ₹ per 1% move, counting call open interest as adding gamma and put open interest as removing it (the usual convention; who holds each side is not published). The flip is where the total changes sign; the call and put walls are the strikes with the most call gamma above the price and put gamma below it.</dd>
+      <dt>Cost of carry and rollover</dt><dd>Carry: the near future's premium over spot, as a yearly rate to its expiry. Rollover: open interest in the later months' futures as a share of all months.</dd>
+      <dt>FII long %</dt><dd>Foreign investors' long index futures as a share of their long and short ones, from NSE's participant-wise open interest, published after each session.</dd>
+      <dt>Unusual options activity</dt><dd>Contracts with real money traded whose open interest jumped today or whose volume is many times the median of the strikes around them, scored out of 100 on the OI jump, the volume multiple and the value traded.</dd>
+      <dt>Positions and journal</dt><dd>Read-only: Market Radar never places or changes an order. Profit factor is gross wins ÷ gross losses; expectancy is the average P&amp;L a trade; drawdown is the largest fall from a peak of the equity curve.</dd>
     </dl>
   </details>
   <details id="howto">

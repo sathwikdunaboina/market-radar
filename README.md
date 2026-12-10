@@ -7,13 +7,18 @@ A self-hosted scanner for the Indian stock market (NSE, plus the Sensex), in the
 | **Dashboard** | The home screen, with the market at a glance. Cards for Nifty 50, Bank Nifty, Fin Nifty, Sensex and India VIX show the price, the day's change, an intraday chart against the previous close (hover for the price at any time), the day range and each index's sentiment. Below them: advancers against decliners with a histogram of how far stocks moved, the current Index picks and Stock picks (or how close each index and top mover is to one), a tile per sector coloured by its move, top gainers, top losers and unusual volume with 20-day sparklines, and the latest swing signals. Tap an index for its sentiment, a sector for its table, a stock for its chart. |
 | **Sectors** | Heatmap of ~240 NSE stocks, including every F&O stock, grouped into 22 sectors (tile size = turnover or size of move, colour = % change). Switch the heatmap to **F&O only** to see just the F&O stocks, each once in its sector. Also a sector strength ranking, most active stocks, and a sortable table per sector with LTP, % change, relative volume (RVol) and a signal arrow; the **F&O** table lists all F&O stocks and comes first. One search box finds a stock in every table at once. Tap any stock for its daily chart. |
 | **Index picks** | The best index options to buy right now, recalculated every minute. Nifty 50 by default, with up to four of its strikes; choose Bank Nifty, Fin Nifty or Sensex the same way, or **All indices** for the best four across them (at most two per index). The choice is remembered. An index gets a pick when its 5-minute sentiment score holds beyond ±40 for two bars in a row and its trend ribbon, price against its session average and member breadth all agree (calls up, puts down). New entries from 09:45 to 13:30 IST; outside those hours picks show as **Watch**. Strikes from two in the money to three out of the money are scored out of 100 for trend strength, the OI shift near the money, the option's own build-up (price and OI), liquidity, delta, room to the next OI wall and IV. Each pick shows the last price, a bar from stop loss to target with the price now and the profit-lock step, the score broken into its seven parts, a stop loss and a target (set on the index from the trend ribbon or ATR, carried to the premium by delta), when to move the stop into profit, reward to risk, the cost of one lot (with Upstox), when it appeared and the reasons. Contracts expiring today or tomorrow are skipped for the next expiry. A card per index ticks off every check (option chain, enough bars, sentiment beyond ±40, held for two bars, trend ribbon, VWAP and breadth agreeing, entry hours), so you can see what an index is waiting for. A rule-based screen, not advice. |
-| **Stock picks** | The same picks for options on F&O stocks such as Tata Steel, Tata Motors, Adani Enterprises and Reliance, on their own tab. Checking every F&O stock's option chain each minute would take hundreds of requests, so the day's F&O movers (0.5% or more) are first ranked by the size of the move, where they trade in the day's range, volume against usual, their side of the 20-day EMA and their sector's move. The top ten, plus up to eight stocks you pin, then go through the Index picks checks on their own 5-minute candles (sector breadth stands in for member breadth) and strike scoring, one strike per stock, top six shown. Stops and targets are set on the stock's price. Each shortlisted stock gets a card with its checks and why it was shortlisted. **These rules were tuned on index options and are not backtested on stocks**: stock options are less liquid and react to company news. |
+| **Stock picks** | The same picks for options on F&O stocks such as Tata Steel, Tata Motors, Adani Enterprises and Reliance, on their own tab. Checking every F&O stock's option chain each minute would take hundreds of requests, so the day's F&O movers (0.5% or more) are first ranked by the size of the move, where they trade in the day's range, volume against usual, their side of the 20-day EMA and their sector's move. The top ten, plus up to eight stocks you pin, then go through the Index picks checks on their own 5-minute candles (sector breadth stands in for member breadth) and strike scoring, one strike per stock, top six shown. Stops and targets are set on the stock's price. Each shortlisted stock gets a card with its checks and why it was shortlisted. The rules were tuned on index options; a panel on the screen shows how they did when **backtested on every F&O stock** (see [Backtest the Stock picks](#backtest-the-stock-picks)). Stock options are less liquid and react to company news. |
 | **Order flow** | Every F&O stock's session on one screen. A **session fan** draws each stock's change since the previous close through the day (green above zero, red below; hover for a name, tap to inspect). **Tiles** for the bullish and bearish sides show volume at price for today, with an estimated bought/sold split, the value area, the busiest price, VWAP and any nearby **order block** (the last opposite bar before a sharp breakout move). Each tile also shows the **futures build-up** (long build-up, short covering, short build-up, long unwinding) and a **flow score** out of 100 from five signals: price against VWAP, price against the busiest price, the share bought, futures OI and bids against offers in the order book. Sort by move, score or nearness to an order block, and filter by side or sector. An inspector shows the chosen stock's 5-minute chart with its order blocks, a large volume profile and each signal. OI and the order book need Upstox. The split is estimated from candles, and the screen is not backtested. |
 | **Index sentiment** | Intraday candles for Nifty 50, Bank Nifty, Fin Nifty or Sensex (1m / 3m / 5m / 15m) with VWAP and EMA 21, a buy/sell sentiment dial built from 8 indicators, and an open-interest-by-strike chart with PCR, max pain, support and resistance from the option chain (Upstox, or NSE without it). |
 | **Swing scanner** | 10-day breakouts, 50-day breakouts and a reversal radar from daily candles, as cards with sparklines and % move since the signal. Filter to **F&O only** for stocks you can trade in futures and options. |
-| **Option chain** | Full chain for Nifty, Bank Nifty, Fin Nifty, Sensex and every F&O stock: calls and puts side by side with OI (and bars), change in OI, volume, IV, LTP and its change, in-the-money shading, the spot price line, and totals. Pick any expiry; show ±10, ±20 or all strikes. Above the table: put-call ratio, max pain, ATM IV, and support and resistance from the highest put and call OI, plus the lot size from Upstox. Open it from the tab, from a stock's popup (**Option chain** button) or from the OI panel on Index sentiment. |
-| **Backtest** | `node backtest.js` replays the Index picks rules on up to seven weeks of 5-minute index candles and reports the win rate, return per trade and profit factor, for the current rules or any variation (see below). |
-| **Alert bot** | New 10-day and 50-day breakouts and reversals appear in the alerts panel, as browser notifications, and optionally in Telegram. |
+| **Options: Chain** | Full chain for Nifty, Bank Nifty, Fin Nifty, Sensex and every F&O stock: calls and puts side by side with OI (and bars), change in OI, volume, IV, LTP and its change, in-the-money shading, the spot price line, and totals. Pick any expiry; show ±10, ±20 or all strikes. Above the table: put-call ratio, max pain, ATM IV, and support and resistance from the highest put and call OI, plus the lot size from Upstox. Open it from the **Options** tab, from a stock's popup (**Option chain** button) or from the OI panel on Index sentiment. |
+| **Options: Strategy builder** | Build a strategy from 14 ready-made ones (long call, bull call spread, iron condor, short straddle and more, grouped by view) or from your own legs: buy or sell, call, put or future, strike, lots and entry price, for any index or F&O stock. A payoff chart at expiry and on a date you choose, with an IV shift and the ±1σ range to expiry; net premium, maximum profit and loss, reward to risk, breakevens, chance of profit, P&L at the last prices and the Greeks of the whole position. With Upstox, the exchange margin for the legs from Upstox's margin calculator (nothing is ordered). A **position-size** calculator turns your capital, risk per trade and an optional stop into a number of lots and can apply it to the legs. |
+| **Options: Volatility** | For any index or F&O stock: the expected move today and to expiry drawn on the day's chart, the at-the-money straddle through the session (or any strike), the IV smile with the 25-delta risk reversal, the term structure across expiries, IV rank and percentile, a history of India VIX, at-the-money IV and 20-day historical volatility, and a scan of F&O stocks by IV rank (or IV against HV while the history builds up). |
+| **Options: OI & futures** | Change in open interest by strike since yesterday, since the open, over the last hour or the last 15 minutes; the put-call ratio and call and put OI through the session; gamma levels by strike with the flip level and the call and put walls; the expiry week (straddle, max pain, and each futures contract's basis, cost of carry and rollover); FII, Pro and Client positioning in index futures from NSE's participant-wise open interest; stock futures OI spurts by build-up; and unusual options activity across every F&O stock's chain (tap one for its chain). |
+| **Positions** | Today's Upstox positions, read only: live P&L, IV, delta and theta per position and in total, a payoff chart per underlying, and a button that opens them in the strategy builder. **Risk alerts**: a P&L floor or target for the day, or a price level on an index or stock, sent once to Telegram and the alerts panel when hit. Market Radar never places, changes or cancels an order. |
+| **Positions: Journal** | Log trades with their setup, side, quantity, entry, exit, fees and notes, or import today's closed Upstox positions. Net P&L, win rate, profit factor, expectancy and maximum drawdown, an equity curve, and what works by setup, weekday or hour; filter by period or setup and export to CSV. Kept in a file next to the server (or in the browser without one). |
+| **Backtest** | `node backtest.js` replays the Index picks rules on up to seven weeks of 5-minute index candles and reports the win rate, return per trade and profit factor, for the current rules or any variation; `node backtest.js --stocks` does the same for Stock picks on every F&O stock (see below). |
+| **Alert bot** | New 10-day and 50-day breakouts and reversals, and your risk alerts, appear in the alerts panel, as browser notifications, and optionally in Telegram. |
 
 No dependencies: just Node.js 18 or newer (22 or newer for Upstox tick streaming).
 
@@ -58,7 +63,8 @@ How it stays live:
 
 Notes:
 
-- The access token can also place orders on your account. Market Radar only calls market-data endpoints. Never share the token file.
+- The access token can also place orders on your account. Market Radar only reads: market data, your positions (for the Positions screen and risk alerts) and Upstox's margin calculator (for the strategy builder). It never places, changes or cancels an order. Never share the token file.
+- **Option sweep**: in the background the server reads one F&O option chain at a time (every 3 seconds with Upstox, 20 without) for unusual activity, stock IVs and the IV history, and records each index's nearest chain every minute (every three without Upstox) for the OI screens. Today's snapshots are saved, so a restart keeps them.
 - If you open the app from another device (`HOST=0.0.0.0`), log in from the server computer, or set `UPSTOX_REDIRECT_URI` to the address you use (for example `http://192.168.1.20:8080/upstox/callback`) and add that exact URL to your Upstox app.
 - Symbols that Upstox does not recognise are listed in the page's banner. Stock names are matched to Upstox instrument keys using Upstox's daily NSE instruments file.
 
@@ -102,6 +108,11 @@ The bot stays quiet on its first scan after a restart, then sends each new setup
 | `UPSTOX_TOKEN_FILE` | `.upstox-token.json` | Where the daily login is saved |
 | `UNIVERSE_FILE` | `public/universe.json` | Use a different stock list |
 | `NSE_FNO_URL` | NSE's `fo_mktlots.csv` | Where to read the F&O list; `off` skips NSE and uses Upstox's file or the built-in list |
+| `SWEEP` | on | `off` stops the background sweep of F&O option chains (unusual activity, stock IVs, IV history) |
+| `SWEEP_SECONDS` | 3 with Upstox, 20 without, 60 outside market hours | Seconds between option chains in the sweep |
+| `NSE_PARTICIPANT_URL` | NSE's `fao_participant_oi_{DDMMYYYY}.csv` | Where to read participant-wise open interest; `off` turns it off |
+| `IV_HISTORY_FILE` / `OI_HISTORY_FILE` / `PARTICIPANTS_FILE` | `.iv-history.json` / `.oi-history.json` / `.participants.json` | Where the server keeps each session's IV, today's chain snapshots and the participant data |
+| `RISK_ALERTS_FILE` / `JOURNAL_FILE` | `.risk-alerts.json` / `.journal.json` | Where your risk alerts and trade journal are kept |
 
 ### Change the stock list
 
@@ -122,7 +133,15 @@ With Yahoo, every refresh fetches each stock separately: about 240 requests a mi
 - **Sentiment dial**: average of votes from price vs VWAP, EMA 9 vs 21, RSI 14, MACD histogram, trend ribbon, move since open, member breadth, and put-call ratio. +60 and above is strong buy, +20 buy, −20 to +20 neutral.
 - **Trend ribbon** (one of the sentiment votes): EMA 21 of close with a 2× ATR(10) trailing stop that only moves with the trend. A close through the stop flips the trend.
 
-All of this lives in `public/js/analytics.js`, shared by the browser and the bot.
+- **Option prices and Greeks**: Black-Scholes with a 6.5% rate, at the IV the option chain reports (for your positions, IV solved from the last price). **Chance of profit** treats the underlying as lognormal at the at-the-money IV.
+- **Expected move**: price × at-the-money IV × √(days ÷ 365) to expiry, or ÷ √252 for one session; about two times in three the price ends inside it.
+- **IV rank and percentile**: where today's at-the-money IV sits between its lowest (0) and highest (100) recorded sessions, and the share of sessions it was lower. Stocks and other indices need ten recorded sessions; Nifty uses India VIX over a year.
+- **Gamma levels**: gamma by strike in ₹ per 1% move, with call OI adding and put OI removing gamma (the usual convention; who holds each side is not published). The flip is where the total changes sign.
+- **Cost of carry**: the future's premium over spot as a yearly rate to its expiry. **Rollover**: OI in later months' futures as a share of all months.
+- **FII long %**: long index futures as a share of long plus short, from NSE's participant-wise open interest.
+- **Journal**: profit factor is gross wins ÷ gross losses, expectancy the average P&L a trade, drawdown the largest fall from a peak of the equity curve.
+
+All of this lives in `public/js/analytics.js`, shared by the browser and the server.
 
 ## Backtest the Index picks
 
@@ -155,11 +174,40 @@ The first version (sentiment beyond ±20, nothing else, entries 09:20 to 14:45, 
 
 Seven weeks is a small sample (resampling the days puts the current rules' win rate anywhere from about 41% to 68%), the premiums are modelled, and the rules were chosen after seeing both periods. Paper-trade the picks and rerun the backtest every week or two before trusting them with money.
 
+## Backtest the Stock picks
+
+```bash
+node backtest.js --stocks --data stocks.json --save   # download once, replay, and update the Stock picks screen
+node backtest.js --stocks --data stocks.json --end 11:00 --from 2026-11-15
+```
+
+It downloads 5-minute and daily candles from Yahoo Finance for every stock in `universe.json`, Nifty and India VIX (about 480 requests, under a minute), then replays the Stock picks screen at every 5-minute close of every session it can (complete sessions only): each stock's snapshot and the sector averages as the screen computes them, the shortlist of the top ten F&O movers, the sentiment on each shortlisted stock's own candles with its home sector's breadth, the pick rules, the entry hours and the stop, target and profit-lock rules. Each new pick is bought, one trade per stock at a time. `--save` writes the summary to `public/backtest-stocks.json`, which the Stock picks screen shows.
+
+It takes the index backtest's rule flags (except `--policy`), plus `--shortlist 10`, `--max 6` (picks shown at a time) and `--min-move 0.5`. `--cost` defaults to 1.5% of the premium per side, twice the index figure, because stock option spreads are wider.
+
+What it approximates: the strike is the at-the-money one on NSE's usual spacing for the price; the premium is a Black-Scholes price at India VIX times the stock's 20-day volatility against Nifty's (from daily closes, kept within 1 to 3 times); the screen ranks shortlisted stocks by their option chains, the backtest by the strength of the sentiment; monthly expiry on the last Tuesday; the put-call ratio vote is left out.
+
+Results with the screen's rules, 22 October to 9 December 2026 (33 sessions, 212 F&O stocks):
+
+| Trades | Count | Won after costs | Per trade after costs | Profit factor |
+|---|---|---|---|---|
+| All | 915 | 46.9% | −0.4% | 0.96 |
+| Calls | 603 | 50.7% | +1.3% | 1.15 |
+| Puts | 312 | 39.4% | −3.5% | 0.67 |
+| Entered 09:45 to 10:59 | 544 | 50.4% | +1.9% | 1.19 |
+| Entered 11:00 to 12:14 | 202 | 39.6% | −4.2% | 0.56 |
+| Entered 12:15 to 13:30 | 169 | 44.4% | −2.9% | 0.65 |
+
+Taking every stock pick about broke even after costs. Entries before 11:00 did better in both halves of the period (−0.2% and +4.0% a trade) and later entries lost in both. Ending stock entries at 11:00 would have made +1.6% a trade over the whole period (profit factor 1.16), but that was found on these same weeks, so the screen's rules are unchanged. Calls beat puts here, which may only reflect the market's direction in these weeks.
+
 ## Data sources and limits
 
 - **NSE stocks and indices**: Upstox when you are logged in (real-time). Otherwise the Yahoo Finance chart API: free, but delayed (typically up to 15 minutes for NSE) and unofficial.
 - **F&O stock list**: NSE's lot-size file, else Upstox's instruments file, else `universe.json` (see above).
 - **Option chain**: Upstox when logged in, for indices and F&O stocks and any listed expiry. Otherwise nseindia.com, which frequently blocks automated requests; when it does, the chain says so and retries on the next refresh. Sensex options need Upstox.
+- **Futures, positions and margin**: Upstox only.
+- **Participant-wise open interest**: NSE's archive file, published each evening for the session just ended.
+- **IV history**: recorded by the server once a session, so IV rank for stocks needs about two weeks of the server running.
 - Exchange holidays are not modelled.
 - Without the server (for example, the hosted preview) the page runs on simulated data and labels it as such everywhere.
 
@@ -171,19 +219,25 @@ lib/providers.js     Yahoo and NSE fetchers
 lib/upstox.js        Upstox login, candles, quotes, option chain, futures and tick stream
 lib/flow.js          Order flow book: 5-minute candles for the F&O stocks, kept current from ticks
 lib/bot.js           Alert detection and Telegram sender
-lib/backtest.js      Replays the Index picks rules on past candles (run with backtest.js)
+lib/backtest.js      Replays the Index picks and Stock picks rules on past candles (run with backtest.js)
+lib/desk.js          F&O desk on the server: chain recorder, IV history, option sweep, futures, NSE participants,
+                     risk alerts, trade journal
 public/index.html    The app
 public/js/app.js     Screens and interaction
-public/js/analytics.js  Indicators, scans, sentiment, picks, volume profile, order blocks, treemap layout
-public/js/charts.js  Canvas candlestick chart with order-block zones, session fan, gauge, sparklines
+public/js/desk.js    Strategy builder, Volatility, OI & futures, Positions and Journal screens
+public/js/ui.js      Shared DOM, number and date helpers
+public/js/analytics.js  Indicators, scans, sentiment, picks, volume profile, order blocks, treemap layout, and
+                     options maths (Black-Scholes, IV, strategies, gamma exposure, futures carry, journal stats)
+public/js/charts.js  Canvas charts: candlesticks with order-block zones, session fan, gauge, sparklines, line, payoff
 public/js/data.js    Live API client with simulated fallback
 public/js/demo.js    Simulated market for offline use
 public/universe.json Sectors and indices
+public/backtest-stocks.json  The last stock backtest's summary, shown on Stock picks
 test/                node --test suites (npm test)
 ```
 
 ## Not included
 
-This is a scanner and alert bot. It does not place orders. Adding execution means connecting a broker API with your own credentials and risk controls; do that only after paper-trading the signals.
+This is a scanner, analysis desk and alert bot. It reads your positions but does not place orders. Adding execution means connecting a broker API with your own credentials and risk controls; do that only after paper-trading the signals.
 
 Signals are mechanical filters for research, not investment advice.
