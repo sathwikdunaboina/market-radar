@@ -460,8 +460,12 @@ export function optionPicks(inputs, { now = Date.now(), max = 4, perIndex = 2, r
 // cheap first stage ranks them all on today's daily bar and only the strongest go on to the full check.
 //   shortlist: stocks given the full check    minMove: % change needed to be considered at all
 //   max: picks shown                            perStock: strikes per stock
-// The thresholds were tuned on index candles only; `node backtest.js --stocks` replays them on every F&O stock.
-export const STOCK_RULES = { shortlist: 10, minMove: 0.5, max: 6, perStock: 1 };
+//   entryTo: the last IST minute for a new stock pick. 11:00, earlier than the index rules' 13:30: replayed on every
+//   F&O stock from 22 Oct to 9 Dec 2026 (node backtest.js --stocks), picks taken after 11:00 lost money in both halves
+//   of the period, while earlier ones made money overall. The other thresholds were tuned on index candles only.
+export const STOCK_RULES = { shortlist: 10, minMove: 0.5, max: 6, perStock: 1, entryTo: 11 * 60 };
+// The pick rules for stocks: the index rules with the earlier entry cut-off.
+export const STOCK_PICK_RULES = { ...PICK_RULES, entryTo: STOCK_RULES.entryTo };
 // NSE's usual strike spacing for a stock option at this price (used where no option chain is at hand).
 export const stockStrikeStep = (p) => (p < 50 ? 1 : p < 100 ? 2 : p < 250 ? 5 : p < 1000 ? 10 : p < 2500 ? 20 : p < 5000 ? 50 : p < 10000 ? 100 : 250);
 // Each stock's home sector: its first sector that is not a broad list (Nifty 50, Sensex, F&O, Mid Select).

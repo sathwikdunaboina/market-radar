@@ -10,7 +10,7 @@
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { yahooChart, mapLimit } from './lib/providers.js';
 import { EXPIRY_RULES, DEFAULTS, ORIGINAL_RULES, STOCK_COST, prepare, runAll, prepareStocks, runStocks, summarize } from './lib/backtest.js';
-import { istDateKey, istParts, marketStatus, PICK_RULES, STOCK_RULES } from './public/js/analytics.js';
+import { istDateKey, istParts, marketStatus, PICK_RULES, STOCK_RULES, STOCK_PICK_RULES } from './public/js/analytics.js';
 
 const argv = process.argv.slice(2), arg = (name, dflt) => { const i = argv.indexOf('--' + name); return i >= 0 ? argv[i + 1] : dflt; };
 const universe = JSON.parse(readFileSync(process.env.UNIVERSE_FILE || new URL('./public/universe.json', import.meta.url)));
@@ -22,7 +22,8 @@ if (fromKey < istDateKey(now - 49 * DAY)) { console.error('Yahoo keeps 5-minute 
 
 // ---------- rules ----------
 // The live screen's rules (PICK_RULES) unless --rules original asks for the first version; single flags override.
-const rules = { ...(arg('rules') === 'original' ? ORIGINAL_RULES : PICK_RULES), cost: +arg('cost', (STOCKS ? STOCK_COST : DEFAULTS.cost) * 100) / 100, policy: arg('policy', 'fresh') };
+// Stocks use their own live rules (the index ones with an 11:00 entry cut-off).
+const rules = { ...(arg('rules') === 'original' ? ORIGINAL_RULES : STOCKS ? STOCK_PICK_RULES : PICK_RULES), cost: +arg('cost', (STOCKS ? STOCK_COST : DEFAULTS.cost) * 100) / 100, policy: arg('policy', 'fresh') };
 const hmTo = (v) => { const [h, m] = v.split(':').map(Number); return h * 60 + m; };
 if (arg('min-score')) rules.minScore = +arg('min-score');
 if (arg('confirm')) rules.confirm = +arg('confirm');
@@ -115,10 +116,17 @@ function stocksReport() {
   console.log(`At-the-money options on NSE's usual strike spacing, monthly expiry, priced at India VIX × each stock's 20-day volatility against Nifty's (median IV ${f1(ivMedian)}%). Costs and slippage ${(rules.cost * 100).toFixed(2)}% of premium each side.`);
   if (data.missing && data.missing.length) console.log(`No candles for ${data.missing.length} stocks: ${data.missing.join(', ')}`);
   const at = (x) => istParts(x.entryT).min, slots = [['09:45–10:59', 0, 11 * 60], ['11:00–12:14', 11 * 60, 12 * 60 + 15], ['12:15–13:30', 12 * 60 + 15, 24 * 60]];
-  const bySlot = slots.map(([label, a, b]) => [label, trades.filter((x) => at(x) >= a && at(x) < b)]);
+  const bySlot = slots.map(([label, a, b]) => [label, trades.filter((x) => at(x) >= a && at(x) < b)]).filter(([, t]) => t.length);
+  // The two halves of the period, to see whether a result holds in both.
+  const dm = (k) => new Date(k + 'T00:00:00Z').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+  const cut = Math.ceil(prep.tested.length / 2), parts = prep.tested.length > 1 ? [prep.tested.slice(0, cut), prep.tested.slice(cut)] : [];
+  const halves = parts.map((ds) => [`${dm(ds[0])} – ${dm(ds[ds.length - 1])}`, trades.filter((x) => ds.includes(x.day))]);
+  // With an entry cut-off other than the index rules' one, the same replay with the index cut-off for comparison.
+  const wide = rules.entryTo !== PICK_RULES.entryTo ? runStocks(prep, { ...rules, entryTo: PICK_RULES.entryTo }) : null;
   console.log('\n' + table([['', 'Trades', 'Wins', 'Win rate', 'Net win rate', 'Avg win', 'Avg loss', 'Net per trade', 'Profit factor', 'Target/lock/stop/time'],
     row('Calls', trades.filter((x) => x.dir > 0)), row('Puts', trades.filter((x) => x.dir < 0)), row('All', trades),
-    ...bySlot.map(([label, t]) => row('Entry ' + label, t))]));
+    ...bySlot.map(([label, t]) => row('Entry ' + label, t)), ...halves.map(([label, t]) => row(label, t)),
+    ...(wide ? [row(`Entries to ${hm(PICK_RULES.entryTo)} instead`, wide)] : [])]));
   const secs = Object.entries(trades.reduce((a, x) => ((a[x.sector] ||= []).push(x), a), {})).filter(([, t]) => t.length >= 5).sort((a, b) => b[1].length - a[1].length);
   if (secs.length) console.log('\nBy sector, five trades or more:\n' + table([['', 'Trades', 'Wins', 'Win rate', 'Net win rate', 'Avg win', 'Avg loss', 'Net per trade', 'Profit factor', 'Target/lock/stop/time'], ...secs.map(([n, t]) => row(n, t))]));
   console.log('\nWin rate: exit premium above entry. Net: after costs. Avg win, avg loss and net per trade are % of the premium paid. Lock: closed at the moved-up stop.');
@@ -131,7 +139,8 @@ function stocksReport() {
       rules: { ...Object.fromEntries(['minScore', 'confirm', 'agree', 'entryFrom', 'entryTo', 'exitAt', 'targetR', 'lock', 'rollDays'].map((k) => [k, rules[k]])), shortlist: SR.shortlist, minMove: SR.minMove, max: SR.max },
       cost: rules.cost, ivMedian: r1(ivMedian),
       all: brief(trades), calls: brief(trades.filter((x) => x.dir > 0)), puts: brief(trades.filter((x) => x.dir < 0)),
-      bySlot: bySlot.map(([label, t]) => ({ label, ...brief(t) })),
+      halves: halves.map(([label, t]) => ({ label, ...brief(t) })),
+      cutoffs: wide ? [{ label: hm(rules.entryTo), rule: true, ...brief(trades) }, { label: hm(PICK_RULES.entryTo), rule: false, ...brief(wide) }] : [],
     };
     const dest = arg('save-to', new URL('./public/backtest-stocks.json', import.meta.url));
     writeFileSync(dest, JSON.stringify(out, null, 1) + '\n');

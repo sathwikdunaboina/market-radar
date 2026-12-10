@@ -471,10 +471,10 @@ function renderHomePicks() {
   if (!res) { el.innerHTML = skel(4, 'skel-row'); return; }
   const src = [...new Set(res.inputs.filter((x) => x.chain).map((x) => x.chain.source))][0];
   const tagEl = $('#home-picks-src'); tagEl.hidden = !src; if (src) srcTag('#home-picks-src', src);
-  if (res.picks.length) { el.innerHTML = hpRows(res.picks, '#picks') + hpNote(); return; }
+  if (res.picks.length) { el.innerHTML = hpRows(res.picks, '#picks') + hpNote(R); return; }
   el.innerHTML = `<p class="hp-none">No index option to buy yet. Each index's sentiment against the ±${R.minScore} a pick needs:</p>` + hpLean(res, res.indices, '#picks');
 }
-const hpNote = () => `<p class="note">Bars run from the stop loss to the target; the white mark is the price now. New entries ${WINDOW}.</p>`;
+const hpNote = (rules) => `<p class="note">Bars run from the stop loss to the target; the white mark is the price now. New entries ${win(rules)}.</p>`;
 const hpRows = (picks, href) => picks.map((q, i) => `<a class="hp-row" href="${href}">
       <span class="rank">${i + 1}</span>
       <span class="hp-n"><b>${esc(q.symbol)} ${esc(F(q.k, q.k % 1 ? 2 : 0))} ${q.side}</b><small class="note">${esc(fExp(q.expiry))} · ${q.moneyness} · score ${q.score}</small></span>
@@ -483,7 +483,7 @@ const hpRows = (picks, href) => picks.map((q, i) => `<a class="hp-row" href="${h
       ${ladder(q, false)}</a>`).join('');
 // Rows of sentiment against the ±minScore a pick needs, and what each is waiting on.
 const hpLean = (res, rows, href) => rows.map((r) => {
-  const x = res.inputs.find((y) => y.id === r.id), rd = readiness(x, r);
+  const x = res.inputs.find((y) => y.id === r.id), rd = readiness(x, r, res.rules);
   const why = r.picks ? `${r.picks} ${sideWord(r.dir, r.picks)}` : rd.gate ? rd.gate.short : 'Outranked';
   return `<a class="hp-idx" href="${href}"><b>${esc(r.name)}</b><span class="num ${cls(r.score >= 20 ? 1 : r.score <= -20 ? -1 : 0)}">${A.signed(r.score)}</span>${sentGauge(r.score, (x.prevScores || [])[0])}<span class="note">${esc(why)}</span></a>`;
 }).join('');
@@ -491,7 +491,7 @@ function renderHomeStockPicks() {
   const el = $('#home-spicks'), res = S.spicks;
   if (!res) { el.innerHTML = skel(4, 'skel-row'); $('#home-spicks-n').textContent = 'shortlisting F&O movers…'; return; }
   $('#home-spicks-n').textContent = `${res.inputs.length} of ${res.fno} F&O stocks checked`;
-  if (res.picks.length) { el.innerHTML = hpRows(res.picks, '#stocks') + hpNote(); return; }
+  if (res.picks.length) { el.innerHTML = hpRows(res.picks, '#stocks') + hpNote(res.rules); return; }
   el.innerHTML = res.indices.length ? `<p class="hp-none">No stock option to buy yet. The day's top F&O movers, with sentiment against the ±${R.minScore} a pick needs:</p>` + hpLean(res, res.indices.slice(0, 6), '#stocks')
     : `<p class="hp-none">No F&O stock has moved ${SR.minMove}% or more today yet.</p>`;
 }
@@ -759,13 +759,13 @@ function trackSince(store, rows) {
 const refreshPicks = once('picks', async () => {
   await marketReady();
   const inputs = await Promise.all(U.indices.filter((x) => !x.tickerOnly).map((ix) => pickInput(ix.id, ix.name, ix.breadth)));
-  S.picks = { at: Date.now(), inputs, ...A.optionPicks(inputs) };
+  S.picks = { at: Date.now(), inputs, rules: R, ...A.optionPicks(inputs) };
   trackSince(S.pickSince, S.picks.indices);
   if (S.view === 'picks') renderPicks();
   if (S.view === 'home') renderHome();
 });
 // Stock picks: rank every F&O stock on today's bar, then give the strongest (and any pinned) the full check.
-const SR = A.STOCK_RULES;
+const SR = A.STOCK_RULES, SRULES = A.STOCK_PICK_RULES; // stocks: the index rules with an 11:00 entry cut-off
 const refreshStockPicks = once('spicks', async () => {
   await marketReady();
   if (!S.market) return;
@@ -773,7 +773,7 @@ const refreshStockPicks = once('spicks', async () => {
   const short = A.stockShortlist(S.market.stocks, S.snaps, { fno: [...fno], sectorOf: primary, sectorAvg, n: SR.shortlist });
   const pins = S.pinned.filter((x) => fno.has(x) && !short.some((y) => y.sym === x));
   const inputs = await Promise.all([...short.map((x) => x.sym), ...pins].map((sym) => pickInput(sym, sym, primary[sym])));
-  S.spicks = { at: Date.now(), short, pins, fno: fno.size, inputs, ...A.optionPicks(inputs, { max: SR.max, perIndex: SR.perStock }) };
+  S.spicks = { at: Date.now(), short, pins, fno: fno.size, inputs, rules: SRULES, ...A.optionPicks(inputs, { max: SR.max, perIndex: SR.perStock, rules: SRULES }) };
   trackSince(S.stockSince, S.spicks.indices);
   if (S.view === 'stocks') renderStockPicks();
   if (S.view === 'home') renderHome();
@@ -781,7 +781,7 @@ const refreshStockPicks = once('spicks', async () => {
 const rerunStockPicks = () => { if (S.busy.spicks) setTimeout(rerunStockPicks, 400); else refreshStockPicks(); };
 const R = A.PICK_RULES;
 const hhmm = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
-const WINDOW = `${hhmm(R.entryFrom)}–${hhmm(R.entryTo)} IST`;
+const win = (rules = R) => `${hhmm(rules.entryFrom)}–${hhmm(rules.entryTo)} IST`;
 // Is a session running now (live), or in the simulation?
 const sessionOn = () => (state.live && S.market && S.market.source !== 'demo' ? A.marketStatus().open : !state.live && simMinute() < 375);
 const rr = (q) => (q.ltp > q.sl ? ((q.target - q.ltp) / (q.ltp - q.sl)).toFixed(1) + ' : 1' : '–');
@@ -793,18 +793,18 @@ function daysLeft(iso) {
 // way the score leans, so a near miss shows which vote is holding it back.
 const AGREE = { ribbon: ['Trend ribbon agrees', 'Ribbon disagrees'], breadth: ['Member breadth agrees', 'Breadth disagrees'] };
 const isIndex = (id) => U.indices.some((ix) => ix.id === id);
-function readiness(x, r) {
-  const m = R.minScore, sc = r.score, lean = Math.sign(sc), dir = sc >= m ? 1 : sc <= -m ? -1 : 0;
+function readiness(x, r, rules = R) {
+  const m = rules.minScore, sc = r.score, lean = Math.sign(sc), dir = sc >= m ? 1 : sc <= -m ? -1 : 0;
   const votes = x.sentiment && x.sentiment.factors ? Object.fromEntries(x.sentiment.factors.map((f) => [f.key, f.vote])) : {};
   const prev = (x.prevScores || [])[0], bars = (x.candles || []).length;
-  const at = A.istParts(x.asOf || Date.now()).min, inWin = at >= R.entryFrom && at <= R.entryTo;
+  const at = A.istParts(x.asOf || Date.now()).min, inWin = at >= rules.entryFrom && at <= rules.entryTo;
   const vote = (v) => (v == null ? 'n/a' : (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v).toFixed(2));
   const checks = [
     { label: 'Option chain loaded', state: x.chain ? 'ok' : 'no', short: 'No option chain' },
     { label: 'At least 30 five-minute bars', state: bars >= 30 ? 'ok' : 'no', detail: String(bars), short: 'Too few bars yet' },
     { label: `Sentiment beyond ±${m}`, state: dir ? 'ok' : 'no', detail: A.signed(sc), short: `Inside ±${m}` },
-    { label: `Held for ${R.confirm} bars in a row`, state: !dir ? 'na' : R.confirm < 2 || (Number.isFinite(prev) && prev * dir >= m) ? 'ok' : 'no', detail: Number.isFinite(prev) ? `before ${A.signed(prev)}` : '', short: 'Not held long enough' },
-    ...R.agree.map((k) => {
+    { label: `Held for ${rules.confirm} bars in a row`, state: !dir ? 'na' : rules.confirm < 2 || (Number.isFinite(prev) && prev * dir >= m) ? 'ok' : 'no', detail: Number.isFinite(prev) ? `before ${A.signed(prev)}` : '', short: 'Not held long enough' },
+    ...rules.agree.map((k) => {
       const ok = lean && votes[k] != null && votes[k] * lean > 0;
       // VWAP needs volume; index candles without it use the session's average price instead
       const avg = (x.candles || []).some((b) => b[5] > 0) ? 'VWAP' : 'session average';
@@ -814,7 +814,7 @@ function readiness(x, r) {
     }),
   ];
   const gate = checks.find((c) => c.state !== 'ok');
-  checks.push({ label: `Entry hours ${hhmm(R.entryFrom)}–${hhmm(R.entryTo)}`, state: inWin ? 'ok' : 'no', detail: hhmm(at), short: 'Outside entry hours', window: true });
+  checks.push({ label: `Entry hours ${hhmm(rules.entryFrom)}–${hhmm(rules.entryTo)}`, state: inWin ? 'ok' : 'no', detail: hhmm(at), short: 'Outside entry hours', window: true });
   return { checks, gate, inWin };
 }
 // Sentiment from −100 to +100 with the pick zones beyond ±minScore shaded; the faint mark is the bar before.
@@ -857,16 +857,16 @@ function pickCards(picks, since) {
     </article>`;
   }).join('');
 }
-const offHours = (picks) => (picks.length && !picks.some((q) => q.inWindow) ? `<p class="pk-off">New entries only between ${hhmm(R.entryFrom)} and ${hhmm(R.entryTo)} IST. Outside those hours these picks are to watch, not to buy: in the backtest, early and late entries won less often.</p>` : '');
-const emptyPicks = (title, text) => `<div class="pk-empty"><div class="radar" aria-hidden="true"><i></i></div><div><h3>${esc(title)}</h3><p>${esc(text)}</p><p class="note">Next check in <span data-next-in class="num">${Math.max(0, Math.ceil(((S.nextAt || Date.now()) - Date.now()) / 1000))}s</span> · new entries ${esc(WINDOW)}</p></div></div>`;
+const offHours = (picks, rules = R) => (picks.length && !picks.some((q) => q.inWindow) ? `<p class="pk-off">New entries only between ${hhmm(rules.entryFrom)} and ${hhmm(rules.entryTo)} IST. Outside those hours these picks are to watch, not to buy: ${rules === SRULES ? `in the stock backtest, picks taken after ${hhmm(rules.entryTo)} lost money` : 'in the backtest, early and late entries won less often'}.</p>` : '');
+const emptyPicks = (title, text, rules = R) => `<div class="pk-empty"><div class="radar" aria-hidden="true"><i></i></div><div><h3>${esc(title)}</h3><p>${esc(text)}</p><p class="note">Next check in <span data-next-in class="num">${Math.max(0, Math.ceil(((S.nextAt || Date.now()) - Date.now()) / 1000))}s</span> · new entries ${esc(win(rules))}</p></div></div>`;
 // One card per index or stock: price, sentiment against the ±minScore it needs, and every check it must pass.
 // extra(r): more lines under the header (stocks: their sector and why they were shortlisted).
-function readyCards(rows, inputs, picks, extra = () => '') {
+function readyCards(rows, inputs, picks, extra = () => '', rules = R) {
   return rows.map((r) => {
-    const x = inputs.find((y) => y.id === r.id), sn = S.idxSnaps[r.id] || S.snaps[r.id], rd = readiness(x, r);
+    const x = inputs.find((y) => y.id === r.id), sn = S.idxSnaps[r.id] || S.snaps[r.id], rd = readiness(x, r, rules);
     const go = r.picks > 0, side = r.dir > 0 ? 'bull' : 'bear';
     const watch = go && !picks.some((q) => q.id === r.id && q.inWindow);
-    const out = go ? `${r.picks} ${sideWord(r.dir, r.picks)} in the list${watch ? `, to watch (outside ${WINDOW})` : ''}` : isIndex(r.id) ? r.why : r.why.replace('member breadth', 'sector breadth');
+    const out = go ? `${r.picks} ${sideWord(r.dir, r.picks)} in the list${watch ? `, to watch (outside ${win(rules)})` : ''}` : isIndex(r.id) ? r.why : r.why.replace('member breadth', 'sector breadth');
     return `<article class="rd${go ? ' go ' + side : ''}">
       <div class="rd-h">${isIndex(r.id) ? `<b>${esc(r.name)}</b>` : `<button class="rd-sym" data-sym="${esc(r.id)}" title="Daily chart">${esc(r.name)}</button>`}<span class="num">${sn ? esc(F(sn.price)) : '–'}</span><span class="num ${sn ? cls(sn.pct) : ''}">${sn ? esc(P(sn.pct)) : ''}</span></div>${extra(r)}
       <div class="rd-s"><span class="${cls(r.score >= 20 ? 1 : r.score <= -20 ? -1 : 0)}">${esc(r.label)} <b class="num">${A.signed(r.score)}</b></span>${sentGauge(r.score, (x.prevScores || [])[0])}</div>
@@ -922,7 +922,7 @@ function showStockBacktest() {
   stockBt ||= fetch('backtest-stocks.json', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
   stockBt.then((b) => {
     const el = $('#sp-bt');
-    if (!b || !b.all || !b.all.trades || !Array.isArray(b.bySlot)) { el.hidden = true; return; }
+    if (!b || !b.all || !b.all.trades || !Array.isArray(b.halves)) { el.hidden = true; return; }
     if (el.dataset.at === String(b.at)) return;
     el.dataset.at = String(b.at); el.hidden = false;
     const pc = (x) => (Number.isFinite(x) ? (x > 0 ? '+' : x < 0 ? '−' : '') + Math.abs(x).toFixed(1) + '%' : '–');
@@ -935,16 +935,17 @@ function showStockBacktest() {
       fig('Profit factor', a.profitFactor == null ? '–' : a.profitFactor.toFixed(2), 'gross wins ÷ gross losses'),
     ].join('');
     const verdict = Math.abs(net) < 0.5 ? `about broke even after costs (${pc(net)} of the premium a trade)` : net > 0 ? `made ${pc(net)} of the premium a trade after costs` : `lost ${pc(-net).slice(1)} of the premium a trade after costs`;
-    const slots = b.bySlot.filter((x) => x.trades), best = [...slots].sort((x, y) => y.perTrade - x.perTrade)[0];
-    const timing = best && best.perTrade > 0 && slots.every((x) => x === best || x.perTrade < 0)
-      ? ` Entries from ${best.label.replace('–', ' to ')} IST did best (${pc(best.perTrade)} a trade); the other entry times lost.` : '';
-    $('#sp-bt-say').textContent = `Taking every new stock pick ${verdict}: ${a.netWinRate.toFixed(0)}% of ${a.trades} trades won.${timing}`;
-    const groups = [['By side', [['Calls', b.calls], ['Puts', b.puts]]], ['By entry time, IST', slots.map((x) => [x.label, x])]];
+    const rule = (b.cutoffs || []).find((x) => x.rule), other = (b.cutoffs || []).find((x) => !x.rule), h = b.halves.filter((x) => x.trades);
+    const cutoff = rule && other ? ` New entries stop at ${rule.label} IST; allowing them until ${other.label} ${other.perTrade < 0 ? 'lost' : 'made'} ${pc(Math.abs(other.perTrade)).slice(1)} a trade.` : '';
+    const halves = h.length === 2 ? ` In the two halves of the period: ${pc(h[0].perTrade)} and ${pc(h[1].perTrade)} a trade.` : '';
+    $('#sp-bt-say').textContent = `Taking every new stock pick ${verdict}: ${a.netWinRate.toFixed(0)}% of ${a.trades} trades won.${cutoff}${halves}`;
+    const groups = [['By side', [['Calls', b.calls], ['Puts', b.puts]]], ['By half of the period', h.map((x) => [x.label, x])],
+      ...(rule && other ? [['Last new entry, IST', [[`${rule.label}, the rule`, rule], [other.label, other]]]] : [])];
     const mx = Math.max(0.1, ...groups.flatMap(([, l]) => l.map(([, x]) => Math.abs(x.perTrade || 0))));
     $('#sp-bt-rows').innerHTML = groups.map(([h, list]) => `<div class="jg-h">${esc(h)}</div>` + list.map(([k, x]) => `<div class="jg" data-tip="${esc(`${k}\n${x.trades} trades, ${x.netWins} won after costs\nNet ${pc(x.perTrade)} of the premium a trade\nProfit factor ${x.profitFactor == null ? '–' : x.profitFactor.toFixed(2)}\nExits: ${x.target} at target, ${x.lock} at the locked stop, ${x.stop} at the stop, ${x.time} at 15:15`)}">
       <span class="jg-k">${esc(k)}</span><span class="jg-bar"><i class="${x.perTrade >= 0 ? 'pos' : 'neg'}" style="width:${((Math.abs(x.perTrade) / mx) * 50).toFixed(1)}%"></i></span>
       <b class="num ${cls(x.perTrade)}">${pc(x.perTrade)}</b><span class="note">${x.trades} · ${Math.round(x.netWinRate)}% won</span></div>`).join('')).join('');
-    $('#sp-bt-how').textContent = `Every F&O stock replayed at each 5-minute close with this screen's own shortlist, sentiment and pick rules, taking each new pick. Past option prices are not freely available, so premiums are modelled: the at-the-money strike, priced at India VIX times each stock's 20-day volatility against Nifty's (median IV ${b.ivMedian}%), with ${(b.cost * 100).toFixed(1)}% costs and slippage each side. A few weeks is a small sample. Rerun with: node backtest.js --stocks --save`;
+    $('#sp-bt-how').textContent = `Every F&O stock replayed at each 5-minute close with this screen's own shortlist, sentiment and pick rules, taking each new pick. Past option prices are not freely available, so premiums are modelled: the at-the-money strike, priced at India VIX times each stock's 20-day volatility against Nifty's (median IV ${b.ivMedian}%), with ${(b.cost * 100).toFixed(1)}% costs and slippage each side. ${rule ? `The ${rule.label} cut-off was chosen on these same weeks, so treat the result as optimistic; ` : ''}a few weeks is a small sample. Rerun with: node backtest.js --stocks --save`;
   });
 }
 function renderStockPicks() {
@@ -961,14 +962,14 @@ function renderStockPicks() {
   const none = !inputs.length ? `No F&O stock has moved ${SR.minMove}% or more today yet.`
     : inputs.every((x) => !x.chain) ? `No stock option chain loaded. ${inputs[0].reason}`
       : 'None of the shortlisted stocks passes every check yet. The cards below show which check each one is waiting on.';
-  $('#sp-cards').innerHTML = picks.length ? offHours(picks) + pickCards(picks, S.stockSince) : emptyPicks(`Watching ${inputs.length} F&O stocks`, none);
+  $('#sp-cards').innerHTML = picks.length ? offHours(picks, res.rules) + pickCards(picks, S.stockSince) : emptyPicks(`Watching ${inputs.length} F&O stocks`, none, res.rules);
   const sh = Object.fromEntries(short.map((x) => [x.sym, x]));
   // Shortlisted first in rank order, then pinned; within that, stocks with picks first.
   const order = indices.map((r, i) => ({ r, i })).sort((a, b) => (b.r.picks > 0) - (a.r.picks > 0) || a.i - b.i).map((o) => o.r);
   $('#sp-read').innerHTML = order.length ? readyCards(order, inputs, picks, (r) => {
     const x = sh[r.id];
     return `<div class="rd-m note">${esc(primary[r.id] || '')}${x ? ` · move score <b class="num">${x.score}</b>: ${esc([x.rangePos >= 0.7 ? 'near the day high' : x.rangePos <= 0.3 ? 'near the day low' : 'mid-range', `${x.rvol.toFixed(1)}x volume`, x.trend ? `${x.dir > 0 ? 'above' : 'below'} 20-day EMA` : `${x.dir > 0 ? 'below' : 'above'} 20-day EMA`].join(', '))}` : ' · <span class="chip mini">Pinned</span>'}</div>`;
-  }) : '<p class="empty">Nothing to check yet.</p>';
+  }, res.rules) : '<p class="empty">Nothing to check yet.</p>';
   renderPins();
 }
 
