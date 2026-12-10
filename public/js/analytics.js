@@ -460,8 +460,18 @@ export function optionPicks(inputs, { now = Date.now(), max = 4, perIndex = 2, r
 // cheap first stage ranks them all on today's daily bar and only the strongest go on to the full check.
 //   shortlist: stocks given the full check    minMove: % change needed to be considered at all
 //   max: picks shown                            perStock: strikes per stock
-// Not backtested on stocks: the thresholds were tuned on index candles only.
+// The thresholds were tuned on index candles only; `node backtest.js --stocks` replays them on every F&O stock.
 export const STOCK_RULES = { shortlist: 10, minMove: 0.5, max: 6, perStock: 1 };
+// NSE's usual strike spacing for a stock option at this price (used where no option chain is at hand).
+export const stockStrikeStep = (p) => (p < 50 ? 1 : p < 100 ? 2 : p < 250 ? 5 : p < 1000 ? 10 : p < 2500 ? 20 : p < 5000 ? 50 : p < 10000 ? 100 : 250);
+// Each stock's home sector: its first sector that is not a broad list (Nifty 50, Sensex, F&O, Mid Select).
+export const isBroadSector = (s) => !!(s && (s.broad || s.fno || ['Nifty 50', 'Sensex', 'Mid Select'].includes(s.name)));
+export function homeSectors(sectors) {
+  const lists = {}, out = {};
+  for (const s of sectors) for (const sym of s.stocks) (lists[sym] ||= []).push(s);
+  for (const [sym, list] of Object.entries(lists)) out[sym] = (list.find((s) => !isBroadSector(s)) || list[0]).name;
+  return out;
+}
 // Rank F&O stocks for the first stage. stocks: {sym: daily candles}; snaps: snapshots of them; sectorOf: each stock's
 // home sector; sectorAvg: {sector: average % change}. Score out of 100: the size of today's move (35, full at 3%),
 // where the price sits in the day's range (25: near the high for a rise, the low for a fall), relative volume

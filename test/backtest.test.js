@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { EXPIRY_RULES, expiryDates, realisedVol, seriesAt, breadthTracker, barSignals, simulate, summarize } from '../lib/backtest.js';
-import { istDateKey, istParts } from '../public/js/analytics.js';
+import { EXPIRY_RULES, STOCK_EXPIRY, expiryDates, realisedVol, seriesAt, breadthTracker, barSignals, simulate, summarize, prepareStocks, runStocks } from '../lib/backtest.js';
+import { istDateKey, istParts, homeSectors, stockStrikeStep, PICK_RULES } from '../public/js/analytics.js';
 
 const BAR = 300000, open = (y, m, d) => Date.UTC(y, m - 1, d, 3, 45); // 09:15 IST
 // 75 five-minute bars for one session: f(i) gives the close.
@@ -74,4 +74,56 @@ test('summary: win rates, averages and profit factor', () => {
   assert.ok(Math.abs(s.profitFactor - 30 / 30.5) < 1e-9);
   assert.equal(s.perTrade, -0.125);
   assert.deepEqual([s.target, s.stop, s.time], [1, 2, 1]);
+});
+
+test('stock strike spacing and home sectors', () => {
+  assert.deepEqual([40, 90, 160, 335, 1340, 3528, 6200, 26000].map(stockStrikeStep), [1, 2, 5, 10, 20, 50, 100, 250]);
+  const secs = [{ name: 'Nifty 50', stocks: ['A', 'B'] }, { name: 'F&O', fno: true, stocks: ['A', 'B', 'C'] }, { name: 'Metal', stocks: ['A'] }, { name: 'Bank', stocks: ['B'] }];
+  assert.deepEqual(homeSectors(secs), { A: 'Metal', B: 'Bank', C: 'F&O' });
+});
+
+// Three steel stocks climbing together and one flat one, for the stock replay: a prior session, then the tested one.
+function stockData() {
+  const days = [], d0 = Date.UTC(2026, 9, 26, 3, 45);
+  for (let t = d0; days.length < 32; t += 86400000) { const w = new Date(t).getUTCDay(); if (w && w < 6) days.push(t); }
+  // daily bars up to the prior session, which closes at the base price as its 5-minute bars do
+  const daily = (base, f) => days.slice(0, 31).map((t, i) => { const c = i === 30 ? base : base * (1 + 0.012 * Math.sin(i * 1.7) * f); return [t, c, c * 1.01, c * 0.99, c, 1e6]; });
+  const [prevT, dayT] = days.slice(30);
+  const intra = (base, slope) => [...session(prevT, (i) => base * (1 + Math.sin(i) * 0.0004), base * 0.0006), ...session(dayT, (i) => base * (1 + slope * i + Math.sin(i) * 0.0003), base * 0.0006)].map((x) => [...x.slice(0, 5), 60000]);
+  const nifty = [...session(prevT, (i) => 26000 + Math.sin(i) * 5), ...session(dayT, (i) => 26000 + Math.sin(i) * 5)];
+  return {
+    universe: { indices: [{ id: 'NIFTY', name: 'Nifty 50', step: 50 }], sectors: [{ name: 'F&O', fno: true, stocks: ['STEELA', 'STEELB', 'STEELC', 'FLAT'] }, { name: 'Metal', stocks: ['STEELA', 'STEELB', 'STEELC'] }, { name: 'Other', stocks: ['FLAT'] }] },
+    data: {
+      kind: 'stocks', nifty, niftyDaily: daily(26000, 0.5), vix: nifty.map((x) => [x[0], 12, 12, 12, 12, 0]),
+      intra: { STEELA: intra(160, 0.0006), STEELB: intra(950, 0.0005), STEELC: intra(2400, 0.0007), FLAT: intra(500, 0) },
+      daily: { STEELA: daily(160, 1), STEELB: daily(950, 1), STEELC: daily(2400, 1), FLAT: daily(500, 1) },
+    },
+    day: istDateKey(dayT),
+  };
+}
+
+test('stock replay: rising stocks give call picks within the entry window, a flat one none', () => {
+  const { universe, data, day } = stockData();
+  const prep = prepareStocks(universe, data, day);
+  assert.deepEqual(prep.tested, [day]);
+  assert.deepEqual(prep.fno, ['STEELA', 'STEELB', 'STEELC', 'FLAT']);
+  assert.equal(prep.primary.STEELA, 'Metal');
+  assert.deepEqual(prep.expiries.slice(0, 2), expiryDates(STOCK_EXPIRY, prep.days[0], new Set(prep.days), 6).slice(0, 2));
+  const trades = runStocks(prep, PICK_RULES);
+  assert.ok(trades.length >= 3, `${trades.length} trades`);
+  assert.deepEqual([...new Set(trades.map((t) => t.id))].sort(), ['STEELA', 'STEELB', 'STEELC']);
+  const open = {};
+  for (const t of [...trades].sort((a, b) => a.entryT - b.entryT)) {
+    assert.equal(t.side, 'CE'); assert.equal(t.sector, 'Metal');
+    assert.equal(t.k % stockStrikeStep(t.spot), 0); assert.ok(Math.abs(t.k - t.spot) <= stockStrikeStep(t.spot) / 2 + 1e-9, 'at the money');
+    const m = istParts(t.entryT).min; assert.ok(m >= PICK_RULES.entryFrom && m <= PICK_RULES.entryTo, 'entry window');
+    assert.ok(istParts(t.exitT).min <= PICK_RULES.exitAt && t.exitT > t.entryT);
+    assert.ok(!(open[t.id] > t.entryT), 'one trade per stock at a time'); open[t.id] = t.exitT;
+    assert.ok(t.iv >= 0.12 && t.iv <= 0.36 + 1e-9, 'IV within 1-3x VIX');
+    assert.ok(Number.isFinite(t.netPct) && t.netPct < t.pct, 'costs charged');
+  }
+  // fewer picks shown at a time means no more trades
+  assert.ok(runStocks(prep, { ...PICK_RULES, stock: { max: 1 } }).length <= trades.length);
+  // a later entry cut-off before the first pick leaves nothing
+  assert.equal(runStocks(prep, { ...PICK_RULES, entryTo: 9 * 60 + 40 }).length, 0);
 });

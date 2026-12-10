@@ -4,21 +4,25 @@
 //   node backtest.js --from 2026-10-20 --to 2026-11-06 --csv trades.csv
 //   node backtest.js --data candles.json      download once into that file, then reuse it
 //   node backtest.js --rules original         the rules before tuning (also: --min-score 40 --confirm 2 ...)
+//   node backtest.js --stocks                 the Stock picks screen instead, on every F&O stock (--save writes
+//                                             public/backtest-stocks.json, which the Stock picks screen shows)
 // See lib/backtest.js for what is replayed exactly and what is approximated.
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { yahooChart, mapLimit } from './lib/providers.js';
-import { EXPIRY_RULES, DEFAULTS, ORIGINAL_RULES, prepare, runAll, summarize } from './lib/backtest.js';
-import { istDateKey, PICK_RULES } from './public/js/analytics.js';
+import { EXPIRY_RULES, DEFAULTS, ORIGINAL_RULES, STOCK_COST, prepare, runAll, prepareStocks, runStocks, summarize } from './lib/backtest.js';
+import { istDateKey, istParts, marketStatus, PICK_RULES, STOCK_RULES } from './public/js/analytics.js';
 
 const argv = process.argv.slice(2), arg = (name, dflt) => { const i = argv.indexOf('--' + name); return i >= 0 ? argv[i + 1] : dflt; };
 const universe = JSON.parse(readFileSync(process.env.UNIVERSE_FILE || new URL('./public/universe.json', import.meta.url)));
-const now = Date.now(), DAY = 86400000;
-const fromKey = arg('from', istDateKey(now - +arg('days', 30) * DAY)), toKey = arg('to', istDateKey(now));
+const now = Date.now(), DAY = 86400000, STOCKS = argv.includes('--stocks');
+// Stocks: the most the data allows, and complete sessions only (a session still running would end its trades early).
+const fromKey = arg('from', istDateKey(now - +arg('days', STOCKS ? 49 : 30) * DAY));
+const toKey = arg('to', istDateKey(STOCKS && marketStatus(now).open ? now - DAY : now));
 if (fromKey < istDateKey(now - 49 * DAY)) { console.error('Yahoo keeps 5-minute bars for 60 days and the indicators need about seven sessions before the first day: start no earlier than ' + istDateKey(now - 49 * DAY) + '.'); process.exit(1); }
 
 // ---------- rules ----------
 // The live screen's rules (PICK_RULES) unless --rules original asks for the first version; single flags override.
-const rules = { ...(arg('rules') === 'original' ? ORIGINAL_RULES : PICK_RULES), cost: +arg('cost', DEFAULTS.cost * 100) / 100, policy: arg('policy', 'fresh') };
+const rules = { ...(arg('rules') === 'original' ? ORIGINAL_RULES : PICK_RULES), cost: +arg('cost', (STOCKS ? STOCK_COST : DEFAULTS.cost) * 100) / 100, policy: arg('policy', 'fresh') };
 const hmTo = (v) => { const [h, m] = v.split(':').map(Number); return h * 60 + m; };
 if (arg('min-score')) rules.minScore = +arg('min-score');
 if (arg('confirm')) rules.confirm = +arg('confirm');
@@ -29,10 +33,14 @@ if (arg('roll')) rules.rollDays = +arg('roll');
 if (arg('start')) rules.entryFrom = hmTo(arg('start'));
 if (arg('end')) rules.entryTo = hmTo(arg('end'));
 
+if (arg('shortlist')) rules.stock = { ...rules.stock, shortlist: +arg('shortlist') };
+if (arg('max')) rules.stock = { ...rules.stock, max: +arg('max') };
+if (arg('min-move')) rules.stock = { ...rules.stock, minMove: +arg('min-move') };
+
 // ---------- data ----------
+const period = { interval: '5m', period1: Math.floor((now - 59 * DAY) / 1000), period2: Math.floor(now / 1000) };
+const chart = async (sym, p = period) => { for (let k = 0; ; k++) { try { return (await yahooChart(sym, p)).candles; } catch (e) { if (k === 2) throw new Error(`${sym}: ${e.message}`); await new Promise((r) => setTimeout(r, 1500 * (k + 1))); } } };
 async function download() {
-  const period = { interval: '5m', period1: Math.floor((now - 59 * DAY) / 1000), period2: Math.floor(now / 1000) };
-  const chart = async (sym) => { for (let k = 0; ; k++) { try { return (await yahooChart(sym, period)).candles; } catch (e) { if (k === 2) throw new Error(`${sym}: ${e.message}`); await new Promise((r) => setTimeout(r, 1500 * (k + 1))); } } };
   const indices = universe.indices.filter((x) => !x.tickerOnly && EXPIRY_RULES[x.id]), vixIx = universe.indices.find((x) => x.id === 'VIX');
   console.log(`Downloading 5-minute candles from Yahoo Finance for ${indices.map((x) => x.name).join(', ')}, India VIX and the index members…`);
   const data = { at: now, idx: {}, vix: await chart(vixIx ? vixIx.yahoo : '^INDIAVIX'), members: {}, missing: [] };
@@ -41,13 +49,27 @@ async function download() {
   await mapLimit(ids, 6, async (sym) => { try { data.members[sym] = await chart(sym + '.NS'); } catch { data.missing.push(sym); } });
   return data;
 }
+// Stocks: 5-minute and daily candles for every stock in the universe (the sector averages and breadth need them all),
+// plus Nifty (the session clock and volatility yardstick) and India VIX.
+async function downloadStocks() {
+  const syms = [...new Set(universe.sectors.flatMap((s) => s.stocks))], nifty = universe.indices.find((x) => x.id === 'NIFTY'), vixIx = universe.indices.find((x) => x.id === 'VIX');
+  console.log(`Downloading 5-minute and daily candles from Yahoo Finance for Nifty, India VIX and ${syms.length} stocks (a few minutes)…`);
+  const nsym = nifty ? nifty.yahoo : '^NSEI';
+  const data = { kind: 'stocks', at: now, nifty: await chart(nsym), niftyDaily: await chart(nsym, { range: '6mo', interval: '1d' }), vix: await chart(vixIx ? vixIx.yahoo : '^INDIAVIX'), intra: {}, daily: {}, missing: [] };
+  let done = 0;
+  await mapLimit(syms, 6, async (sym) => {
+    try { data.intra[sym] = await chart(sym + '.NS'); data.daily[sym] = await chart(sym + '.NS', { range: '6mo', interval: '1d' }); } catch { data.missing.push(sym); }
+    if (++done % 40 === 0) console.log(`  ${done} of ${syms.length}`);
+  });
+  return data;
+}
 const file = arg('data');
 let data;
 if (file && existsSync(file)) { data = JSON.parse(readFileSync(file)); console.log(`Using candles saved in ${file} on ${new Date(data.at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST.`); }
-else { data = await download(); if (file) writeFileSync(file, JSON.stringify(data)); }
+else { data = STOCKS ? await downloadStocks() : await download(); if (file) writeFileSync(file, JSON.stringify(data)); }
+if (STOCKS !== (data.kind === 'stocks')) { console.error(`${file} holds ${data.kind === 'stocks' ? 'stock' : 'index'} candles: use another --data file${STOCKS ? '' : ' or add --stocks'}.`); process.exit(1); }
 
 // ---------- run ----------
-const prep = prepare(universe, data, fromKey, toKey), trades = runAll(prep, rules);
 const f1 = (x) => (Number.isFinite(x) ? x.toFixed(1) : '–'), pc = (x) => (Number.isFinite(x) ? (x > 0 ? '+' : '') + x.toFixed(1) + '%' : '–');
 const fd = (k) => new Date(k + 'T00:00:00Z').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
 const hm = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
@@ -61,6 +83,8 @@ const rulesText = [
   rules.rollDays ? `next expiry when ${rules.rollDays} day${rules.rollDays > 1 ? 's' : ''} or less left` : 'next expiry on expiry day',
   { fresh: 'each new pick taken', every: 'a pick taken whenever none is open', first: 'first pick of the day only' }[rules.policy],
 ].filter(Boolean).join('; ');
+if (STOCKS) { stocksReport(); process.exit(0); }
+const prep = prepare(universe, data, fromKey, toKey), trades = runAll(prep, rules);
 console.log(`\nIndex picks backtest, ${fd(prep.tested[0])} to ${fd(prep.tested[prep.tested.length - 1])}: ${prep.tested.length} sessions of 5-minute bars.`);
 console.log(`Rules: ${rulesText}.`);
 console.log(`At-the-money options priced at India VIX × each index's volatility against Nifty (${prep.indices.map((ix) => `${ix.name} ×${ix.ivRatio.toFixed(2)}`).join(', ')}). Costs and slippage ${(rules.cost * 100).toFixed(2)}% of premium each side.`);
@@ -70,10 +94,47 @@ console.log('\n' + table([['', 'Trades', 'Wins', 'Win rate', 'Net win rate', 'Av
 console.log('\nWin rate: exit premium above entry. Net: after costs. Avg win, avg loss and net per trade are % of the premium paid. Lock: closed at the moved-up stop.');
 
 const csv = arg('csv');
-if (csv) {
+if (csv) writeCsv(trades, 'index', csv);
+function writeCsv(trades, idName, csv) {
   const t = (ms) => new Date(ms + 19800000).toISOString().slice(0, 16).replace('T', ' ');
-  const lines = ['index,entry_ist,exit_ist,side,strike,expiry,score,spot,iv_pct,entry,stop,target,index_stop,index_target,exit,how,pnl_pct,net_pct'];
+  const lines = [idName + ',entry_ist,exit_ist,side,strike,expiry,score,spot,iv_pct,entry,stop,target,index_stop,index_target,exit,how,pnl_pct,net_pct'];
   for (const x of trades) lines.push([x.id, t(x.entryT), t(x.exitT), x.side, x.k, x.expiry, x.score, x.spot.toFixed(2), (x.iv * 100).toFixed(2), x.ltp.toFixed(2), x.sl.toFixed(2), x.target.toFixed(2), x.idxStop.toFixed(2), x.idxTarget.toFixed(2), x.exitPx.toFixed(2), x.how, x.pct.toFixed(2), x.netPct.toFixed(2)].join(','));
   writeFileSync(csv, lines.join('\n') + '\n');
   console.log(`Every trade written to ${csv}.`);
+}
+
+// ---------- stocks ----------
+function stocksReport() {
+  const prep = prepareStocks(universe, data, fromKey, toKey);
+  if (!prep.tested.length) { console.error('No sessions in that range: the candles cover ' + prep.days[0] + ' to ' + prep.days[prep.days.length - 1] + '.'); process.exit(1); }
+  const trades = runStocks(prep, rules), SR = { ...STOCK_RULES, ...(rules.stock || {}) }, first = prep.tested[0], last = prep.tested[prep.tested.length - 1];
+  const ivs = trades.map((x) => x.iv * 100).sort((a, b) => a - b), ivMedian = ivs.length ? ivs[Math.floor(ivs.length / 2)] : NaN;
+  console.log(`\nStock picks backtest, ${fd(first)} to ${fd(last)}: ${prep.tested.length} sessions of 5-minute bars on ${prep.fno.length} F&O stocks.`);
+  console.log(`Shortlist: the top ${SR.shortlist} F&O stocks moving ${SR.minMove}% or more, at every 5-minute close; up to ${SR.max} picks at a time, ranked by sentiment.`);
+  console.log(`Rules: ${rulesText}.`);
+  console.log(`At-the-money options on NSE's usual strike spacing, monthly expiry, priced at India VIX × each stock's 20-day volatility against Nifty's (median IV ${f1(ivMedian)}%). Costs and slippage ${(rules.cost * 100).toFixed(2)}% of premium each side.`);
+  if (data.missing && data.missing.length) console.log(`No candles for ${data.missing.length} stocks: ${data.missing.join(', ')}`);
+  const at = (x) => istParts(x.entryT).min, slots = [['09:45–10:59', 0, 11 * 60], ['11:00–12:14', 11 * 60, 12 * 60 + 15], ['12:15–13:30', 12 * 60 + 15, 24 * 60]];
+  const bySlot = slots.map(([label, a, b]) => [label, trades.filter((x) => at(x) >= a && at(x) < b)]);
+  console.log('\n' + table([['', 'Trades', 'Wins', 'Win rate', 'Net win rate', 'Avg win', 'Avg loss', 'Net per trade', 'Profit factor', 'Target/lock/stop/time'],
+    row('Calls', trades.filter((x) => x.dir > 0)), row('Puts', trades.filter((x) => x.dir < 0)), row('All', trades),
+    ...bySlot.map(([label, t]) => row('Entry ' + label, t))]));
+  const secs = Object.entries(trades.reduce((a, x) => ((a[x.sector] ||= []).push(x), a), {})).filter(([, t]) => t.length >= 5).sort((a, b) => b[1].length - a[1].length);
+  if (secs.length) console.log('\nBy sector, five trades or more:\n' + table([['', 'Trades', 'Wins', 'Win rate', 'Net win rate', 'Avg win', 'Avg loss', 'Net per trade', 'Profit factor', 'Target/lock/stop/time'], ...secs.map(([n, t]) => row(n, t))]));
+  console.log('\nWin rate: exit premium above entry. Net: after costs. Avg win, avg loss and net per trade are % of the premium paid. Lock: closed at the moved-up stop.');
+  if (arg('csv')) writeCsv(trades, 'stock', arg('csv'));
+  if (argv.includes('--save')) {
+    const r1 = (x) => (Number.isFinite(x) ? Math.round(x * 10) / 10 : null);
+    const brief = (t) => { const s = summarize(t); return { trades: s.trades, netWins: s.netWins, netWinRate: r1(s.netWinRate), avgWin: r1(s.avgWin), avgLoss: r1(s.avgLoss), perTrade: r1(s.perTrade), profitFactor: Number.isFinite(s.profitFactor) ? Math.round(s.profitFactor * 100) / 100 : null, target: s.target, lock: s.lock, stop: s.stop, time: s.time }; };
+    const out = {
+      at: now, from: first, to: last, sessions: prep.tested.length, stocks: prep.fno.length,
+      rules: { ...Object.fromEntries(['minScore', 'confirm', 'agree', 'entryFrom', 'entryTo', 'exitAt', 'targetR', 'lock', 'rollDays'].map((k) => [k, rules[k]])), shortlist: SR.shortlist, minMove: SR.minMove, max: SR.max },
+      cost: rules.cost, ivMedian: r1(ivMedian),
+      all: brief(trades), calls: brief(trades.filter((x) => x.dir > 0)), puts: brief(trades.filter((x) => x.dir < 0)),
+      bySlot: bySlot.map(([label, t]) => ({ label, ...brief(t) })),
+    };
+    const dest = arg('save-to', new URL('./public/backtest-stocks.json', import.meta.url));
+    writeFileSync(dest, JSON.stringify(out, null, 1) + '\n');
+    console.log(`Summary saved to ${dest instanceof URL ? 'public/backtest-stocks.json' : dest}, which the Stock picks screen shows.`);
+  }
 }

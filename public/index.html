@@ -167,12 +167,20 @@
       </div>
       <div class="ready" id="sp-read"></div>
     </div>
+    <div class="panel" id="sp-bt" hidden>
+      <div class="ph"><h2>How these rules did on stocks</h2><span class="note" id="sp-bt-n"></span></div>
+      <div class="figs" id="sp-bt-figs"></div>
+      <p class="bt-say" id="sp-bt-say"></p>
+      <p class="note bt-cap">Net result per trade after costs, % of the premium paid</p>
+      <div class="jr-groups bt-rows" id="sp-bt-rows"></div>
+      <p class="note fine" id="sp-bt-how"></p>
+    </div>
     <details class="panel pk-how">
       <summary>How stock picks are chosen</summary>
       <p>Checking every option chain of more than 200 F&amp;O stocks each minute would be slow and would hit the data provider's limits, so stock picks work in two steps.</p>
       <p><b>1. Shortlist.</b> Every F&amp;O stock that has moved at least 0.5% today gets a move score out of 100: the size of the move (35, full marks at 3%), where it trades in the day's range (25, near the high for gainers, near the low for losers), volume against usual (20, full marks at twice usual), its side of the 20-day EMA (10) and whether its sector moves the same way (10). The top ten, plus any stocks you pin, go to step two.</p>
       <p><b>2. The index rules, on the stock.</b> Each shortlisted stock's 5-minute candles get the same sentiment score as an index, with its sector's breadth standing in for member breadth. Calls need the score held at +40 or more for two bars, puts −40 or less, with trend ribbon, VWAP and sector all agreeing. The chosen side's strikes are scored as on the Index picks screen, the best strike per stock is kept, and the top six are shown. Stops, targets, the profit lock and the 15:15 exit work the same way, measured on the stock's price.</p>
-      <p><b>Not backtested on stocks.</b> These rules were tuned and tested on index options. Stock options are less liquid, have wider spreads and react to company news, so expect worse fills and treat the picks as ideas to check, not signals to follow blindly.</p>
+      <p><b>Backtested on stocks with modelled premiums.</b> The rules were tuned on index options and are used unchanged on stocks; the panel above shows how they did when replayed on past 5-minute candles of every F&amp;O stock. Stock options are less liquid, have wider spreads and react to company news, so expect fills worse than the model's and treat the picks as ideas to check, not signals to follow blindly.</p>
     </details>
     <p class="note fine">A mechanical screen for research, not investment advice. Stock options can be illiquid and the buyer can lose the whole premium quickly. Check the live price, the spread and your own risk before any trade.</p>
   </section>
@@ -574,7 +582,7 @@
       <dt>Sentiment dial</dt><dd>Average vote of price vs VWAP, EMA 9 vs 21, RSI 14, MACD histogram, trend ribbon, move since open, member breadth and put-call ratio. Above +60 strong buy, +20 buy, −20 to +20 neutral.</dd>
       <dt>Index picks</dt><dd>Index options scored out of 100 for trend strength, OI shift, the option's own build-up, liquidity, delta, room to the next OI wall and IV. Nifty 50 by default. The full rules are on the Index picks screen.</dd>
       <dt>Order flow</dt><dd>Every F&amp;O stock's session at once: a fan of intraday moves, volume by price with an estimated buy and sell split, order-block zones, futures build-up and a flow score out of 100. The full method is on the Order flow screen.</dd>
-      <dt>Stock picks</dt><dd>The same rules applied to options on F&amp;O stocks, after a shortlist of the day's strongest F&amp;O movers. One strike per stock. Not backtested on stocks.</dd>
+      <dt>Stock picks</dt><dd>The same rules applied to options on F&amp;O stocks, after a shortlist of the day's strongest F&amp;O movers. One strike per stock. Backtested on stocks with modelled premiums: the screen shows how the rules did.</dd>
       <dt>Trend ribbon</dt><dd>EMA of close with a trailing stop at an ATR(10) multiple. It only moves in the trend's direction; a close through it reverses the trend.</dd>
     </dl>
   </details>

@@ -1,0 +1,113 @@
+{
+ "at": 1796875989244,
+ "from": "2026-10-22",
+ "to": "2026-12-09",
+ "sessions": 33,
+ "stocks": 212,
+ "rules": {
+  "minScore": 40,
+  "confirm": 2,
+  "agree": [
+   "ribbon",
+   "vwap",
+   "breadth"
+  ],
+  "entryFrom": 585,
+  "entryTo": 810,
+  "exitAt": 915,
+  "targetR": 2,
+  "lock": {
+   "at": 0.75,
+   "to": 0.25
+  },
+  "rollDays": 1,
+  "shortlist": 10,
+  "minMove": 0.5,
+  "max": 6
+ },
+ "cost": 0.015,
+ "ivMedian": 33.7,
+ "all": {
+  "trades": 915,
+  "netWins": 429,
+  "netWinRate": 46.9,
+  "avgWin": 19.3,
+  "avgLoss": -17.7,
+  "perTrade": -0.4,
+  "profitFactor": 0.96,
+  "target": 106,
+  "lock": 204,
+  "stop": 296,
+  "time": 309
+ },
+ "calls": {
+  "trades": 603,
+  "netWins": 306,
+  "netWinRate": 50.7,
+  "avgWin": 19.8,
+  "avgLoss": -17.8,
+  "perTrade": 1.3,
+  "profitFactor": 1.15,
+  "target": 86,
+  "lock": 137,
+  "stop": 193,
+  "time": 187
+ },
+ "puts": {
+  "trades": 312,
+  "netWins": 123,
+  "netWinRate": 39.4,
+  "avgWin": 18.2,
+  "avgLoss": -17.6,
+  "perTrade": -3.5,
+  "profitFactor": 0.67,
+  "target": 20,
+  "lock": 67,
+  "stop": 103,
+  "time": 122
+ },
+ "bySlot": [
+  {
+   "label": "09:45–10:59",
+   "trades": 544,
+   "netWins": 274,
+   "netWinRate": 50.4,
+   "avgWin": 23.1,
+   "avgLoss": -19.7,
+   "perTrade": 1.9,
+   "profitFactor": 1.19,
+   "target": 83,
+   "lock": 122,
+   "stop": 173,
+   "time": 166
+  },
+  {
+   "label": "11:00–12:14",
+   "trades": 202,
+   "netWins": 80,
+   "netWinRate": 39.6,
+   "avgWin": 13.2,
+   "avgLoss": -15.6,
+   "perTrade": -4.2,
+   "profitFactor": 0.56,
+   "target": 8,
+   "lock": 48,
+   "stop": 69,
+   "time": 77
+  },
+  {
+   "label": "12:15–13:30",
+   "trades": 169,
+   "netWins": 75,
+   "netWinRate": 44.4,
+   "avgWin": 12,
+   "avgLoss": -14.8,
+   "perTrade": -2.9,
+   "profitFactor": 0.65,
+   "target": 15,
+   "lock": 34,
+   "stop": 54,
+   "time": 66
+  }
+ ]
+}

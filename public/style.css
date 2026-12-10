@@ -624,7 +624,14 @@ button.icard:hover{border-color:var(--axis);transform:translateY(-1px)}
 .ra-list .ph-btns{flex:none}
 .jr-groups{display:flex;flex-direction:column}
 .jg{display:grid;grid-template-columns:minmax(6em,9em) minmax(60px,1fr) 6.5em 7.5em;gap:10px;align-items:center;padding:6px 0;border-top:1px solid var(--grid);font-size:14px}
-.jg:first-child{border-top:0}
+.jg:first-child,.jg-h+.jg{border-top:0}
+.jg-h{font-size:12px;font-weight:500;color:var(--muted);margin:14px 0 2px}
+.jg-h:first-child{margin-top:4px}
+.bt-say{max-width:72ch}
+#sp-bt>p{margin:0}
+#sp-bt>p.bt-cap{margin:6px 0 -8px}
+#sp-bt>p.fine{margin-top:4px}
+.bt-rows{max-width:760px}
 .jg-k{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .jg-bar{position:relative;height:10px;background:linear-gradient(var(--axis),var(--axis)) center/1px 100% no-repeat}
 .jg-bar i{position:absolute;top:0;bottom:0}

@@ -1,6 +1,6 @@
 // Simulated market data with the same shapes as the live API, used when no live feed is reachable.
 // Deterministic per day; a simulated session clock advances one market minute every 4 seconds so the page moves.
-import { istParts, istDateKey, marketStatus, SESSION_OPEN, chainRow, bsPrice, resample, atmStats, atmIndex, yearsLeft, optionsSummary, unusualOptions, RATE } from './analytics.js';
+import { istParts, istDateKey, marketStatus, SESSION_OPEN, chainRow, bsPrice, stockStrikeStep, resample, atmStats, atmIndex, yearsLeft, optionsSummary, unusualOptions, RATE } from './analytics.js';
 
 const DAY = 86400000, IST = 330 * 60000, SESSION_MIN = 375;
 const loaded = Date.now();
@@ -208,7 +208,7 @@ function expiries(weekly) {
   }
   return out.sort();
 }
-const stepFor = (p) => (p < 50 ? 1 : p < 100 ? 2 : p < 250 ? 5 : p < 1000 ? 10 : p < 2500 ? 20 : p < 5000 ? 50 : p < 10000 ? 100 : 250);
+const stepFor = stockStrikeStep;
 
 // Simulated chain for an index with NSE options, or an F&O stock. Same shape as the live API.
 export function optionChain(universe, id, expiry) {

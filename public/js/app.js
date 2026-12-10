@@ -7,7 +7,7 @@ import { initDesk, VIEW_GROUP, DESK_VIEWS, markSubnav } from './desk.js';
 import { $, $$, esc, fT, fTS, fD, fDT, cls, P, F, inr, fig, fExp, qty, srcName, srcTag } from './ui.js';
 const crore = (x) => (x >= 1e7 ? '₹' + (x / 1e7).toLocaleString('en-IN', { maximumFractionDigits: x >= 1e9 ? 0 : 1 }) + ' Cr' : '₹' + (x / 1e5).toFixed(1) + ' L');
 // Broad lists (Nifty 50, F&O, ...) overlap the industry sectors; a stock's home sector is its first industry one.
-const isBroad = (s) => !!(s && (s.broad || s.fno || ['Nifty 50', 'Sensex', 'Mid Select'].includes(s.name)));
+const isBroad = A.isBroadSector;
 const fnoList = () => new Set((U.sectors.find((s) => s.fno) || { stocks: [] }).stocks);
 const VIEWS = ['home', 'sectors', 'picks', 'stocks', 'flow', 'sentiment', 'swing', 'chain', ...DESK_VIEWS];
 let desk; // the F&O desk screens (desk.js)
@@ -42,8 +42,7 @@ const once = (key, fn) => async (...a) => { if (S.busy[key]) return; S.busy[key]
 async function boot() {
   U = await init();
   for (const s of U.sectors) for (const sym of s.stocks) (sectorOf[sym] ||= []).push(s.name);
-  const byName = Object.fromEntries(U.sectors.map((s) => [s.name, s]));
-  for (const [sym, list] of Object.entries(sectorOf)) primary[sym] = list.find((n) => !isBroad(byName[n])) || list[0];
+  Object.assign(primary, A.homeSectors(U.sectors));
   loadPrefs();
   buildStatic();
   desk = initDesk({ S, U, showChain, openModal, toast, pushAlert, fnoList });
@@ -243,7 +242,7 @@ function refreshView(fromTick = false) {
   if (DESK_VIEWS.includes(S.view)) return desk.refresh(S.view, fromTick);
   if (S.view === 'home') return refreshHome();
   if (S.view === 'picks') return refreshPicks();
-  if (S.view === 'stocks') return refreshStockPicks();
+  if (S.view === 'stocks') { showStockBacktest(); return refreshStockPicks(); }
   if (S.view === 'flow') return refreshFlow();
   if (S.view === 'sentiment') return refreshSentiment();
   if (S.view === 'chain') return refreshChain();
@@ -916,6 +915,37 @@ function renderPicks() {
 // ---- Stock picks ----
 function renderPins() {
   $('#sp-pins').innerHTML = S.pinned.length ? S.pinned.map((x) => `<span class="chip">${esc(x)}<button data-unpin="${esc(x)}" aria-label="Unpin ${esc(x)}">×</button></span>`).join('') : '<span class="note">None pinned. Pinned stocks are checked every minute even when they are not among today’s top movers.</span>';
+}
+// How the rules did on stocks: the summary `node backtest.js --stocks --save` writes to public/backtest-stocks.json.
+let stockBt = null;
+function showStockBacktest() {
+  stockBt ||= fetch('backtest-stocks.json', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  stockBt.then((b) => {
+    const el = $('#sp-bt');
+    if (!b || !b.all || !b.all.trades || !Array.isArray(b.bySlot)) { el.hidden = true; return; }
+    if (el.dataset.at === String(b.at)) return;
+    el.dataset.at = String(b.at); el.hidden = false;
+    const pc = (x) => (Number.isFinite(x) ? (x > 0 ? '+' : x < 0 ? '−' : '') + Math.abs(x).toFixed(1) + '%' : '–');
+    const day = (k) => fD.format(Date.parse(k + 'T12:00:00+05:30')), a = b.all, net = a.perTrade;
+    $('#sp-bt-n').textContent = `${day(b.from)} to ${fExp(b.to)}, ${b.sessions} sessions, modelled premiums`;
+    $('#sp-bt-figs').innerHTML = [
+      fig('Trades', String(a.trades), `${b.stocks} F&O stocks`),
+      fig('Won after costs', a.netWinRate.toFixed(1) + '%', `${a.netWins} of ${a.trades}`),
+      fig('Net per trade', pc(net), 'of the premium paid', cls(Math.abs(net) < 0.05 ? 0 : net)),
+      fig('Profit factor', a.profitFactor == null ? '–' : a.profitFactor.toFixed(2), 'gross wins ÷ gross losses'),
+    ].join('');
+    const verdict = Math.abs(net) < 0.5 ? `about broke even after costs (${pc(net)} of the premium a trade)` : net > 0 ? `made ${pc(net)} of the premium a trade after costs` : `lost ${pc(-net).slice(1)} of the premium a trade after costs`;
+    const slots = b.bySlot.filter((x) => x.trades), best = [...slots].sort((x, y) => y.perTrade - x.perTrade)[0];
+    const timing = best && best.perTrade > 0 && slots.every((x) => x === best || x.perTrade < 0)
+      ? ` Entries from ${best.label.replace('–', ' to ')} IST did best (${pc(best.perTrade)} a trade); the other entry times lost.` : '';
+    $('#sp-bt-say').textContent = `Taking every new stock pick ${verdict}: ${a.netWinRate.toFixed(0)}% of ${a.trades} trades won.${timing}`;
+    const groups = [['By side', [['Calls', b.calls], ['Puts', b.puts]]], ['By entry time, IST', slots.map((x) => [x.label, x])]];
+    const mx = Math.max(0.1, ...groups.flatMap(([, l]) => l.map(([, x]) => Math.abs(x.perTrade || 0))));
+    $('#sp-bt-rows').innerHTML = groups.map(([h, list]) => `<div class="jg-h">${esc(h)}</div>` + list.map(([k, x]) => `<div class="jg" data-tip="${esc(`${k}\n${x.trades} trades, ${x.netWins} won after costs\nNet ${pc(x.perTrade)} of the premium a trade\nProfit factor ${x.profitFactor == null ? '–' : x.profitFactor.toFixed(2)}\nExits: ${x.target} at target, ${x.lock} at the locked stop, ${x.stop} at the stop, ${x.time} at 15:15`)}">
+      <span class="jg-k">${esc(k)}</span><span class="jg-bar"><i class="${x.perTrade >= 0 ? 'pos' : 'neg'}" style="width:${((Math.abs(x.perTrade) / mx) * 50).toFixed(1)}%"></i></span>
+      <b class="num ${cls(x.perTrade)}">${pc(x.perTrade)}</b><span class="note">${x.trades} · ${Math.round(x.netWinRate)}% won</span></div>`).join('')).join('');
+    $('#sp-bt-how').textContent = `Every F&O stock replayed at each 5-minute close with this screen's own shortlist, sentiment and pick rules, taking each new pick. Past option prices are not freely available, so premiums are modelled: the at-the-money strike, priced at India VIX times each stock's 20-day volatility against Nifty's (median IV ${b.ivMedian}%), with ${(b.cost * 100).toFixed(1)}% costs and slippage each side. A few weeks is a small sample. Rerun with: node backtest.js --stocks --save`;
+  });
 }
 function renderStockPicks() {
   const res = S.spicks; if (!res) return;
