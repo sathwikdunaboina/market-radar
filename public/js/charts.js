@@ -281,8 +281,10 @@ export function areaSpark(values, { ref = NaN, h = 56, up = true, key = '', time
 // The session fan: every stock's change since the previous close through the day, one thin line each, green when it
 // is up on the day and red when down. Hover finds the nearest line; click picks it. series: [{sym, pts: [[t, %], ...]}]
 export class FanChart {
-  constructor(el, { onPick = () => {}, onHover = () => {}, label = 'Session fan chart' } = {}) {
-    this.el = el; this.onPick = onPick; this.onHover = onHover;
+  // strip: end in a column with a bar per stock at its change now (length: s.bar, 0 to 1) and the count each side,
+  // in place of the name labels; onDraw runs after every draw (the flow board redraws its links).
+  constructor(el, { onPick = () => {}, onHover = () => {}, onDraw = () => {}, label = 'Session fan chart', strip = false } = {}) {
+    this.el = el; this.onPick = onPick; this.onHover = onHover; this.onDraw = onDraw; this.strip = strip;
     this.cv = document.createElement('canvas');
     this.cv.setAttribute('role', 'img'); this.cv.setAttribute('aria-label', label);
     el.appendChild(this.cv);
@@ -323,13 +325,14 @@ export class FanChart {
     const col = { up: cssVar('--up'), down: cssVar('--down'), grid: cssVar('--grid'), axis: cssVar('--axis'), ink: cssVar('--ink'), muted: cssVar('--muted'), panel: cssVar('--panel') };
     ctx.font = '12px Inter, system-ui, sans-serif';
     const S = this.series.filter((s) => s.pts.length);
-    if (!S.length) { ctx.fillStyle = col.muted; ctx.textAlign = 'center'; ctx.fillText('Waiting for data…', W / 2, H / 2); this.g = null; return; }
-    const padL = 46, padR = W < 520 ? 84 : 104, padT = 10, padB = 22, w = W - padL - padR, h = H - padT - padB;
+    if (!S.length) { ctx.fillStyle = col.muted; ctx.textAlign = 'center'; ctx.fillText('Waiting for data…', W / 2, H / 2); this.g = null; this.onDraw(); return; }
+    const SW = this.strip ? Math.min(72, Math.max(44, W * 0.16)) : 0;
+    const padL = 46, padR = this.strip ? SW + 10 : W < 520 ? 84 : 104, padT = this.strip ? 26 : 10, padB = this.strip ? 26 : 22, w = W - padL - padR, h = H - padT - padB;
     let lo = 0, hi = 0;
     for (const s of S) for (const [, v] of s.pts) { if (v < lo) lo = v; if (v > hi) hi = v; }
     const pad = (hi - lo) * 0.06 || 0.5; lo -= pad; hi += pad;
     const x = (t) => padL + ((t - this.x0) / (this.x1 - this.x0)) * w, y = (v) => padT + ((hi - v) / (hi - lo)) * h;
-    this.g = { padL, w, y };
+    this.g = { padL, w, y, padT, h, stripX: padL + w + 10, stripW: SW };
     // grid: % steps on the right, hours along the bottom, a stronger line at 0
     const ps = niceStep(hi - lo, Math.max(3, Math.floor(h / 48)));
     ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
@@ -369,6 +372,7 @@ export class FanChart {
       ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x(lt), y(lv), 4.5, 0, 7); ctx.stroke();
     }
     ctx.restore();
+    if (this.strip) { this.drawStrip(S, col, y, padL + w + 10, SW, padT, h); this.onDraw(); return; }
     // end labels in the right gutter: the three strongest each way, plus the picked and hovered stocks
     const ranked = [...S].sort((a, b) => lastOf(b) - lastOf(a));
     const want = new Map();
@@ -387,6 +391,35 @@ export class FanChart {
       ctx.fillText(name, padL + w + 15, l.yy);
     }
     ctx.font = '12px Inter, system-ui, sans-serif';
+    this.onDraw();
+  }
+  // The split column: every stock's change now as a bar from the left edge, rising stocks green and falling red, a
+  // line at 0% and the count each side (by s.dir when given); the picked and hovered stocks drawn on top in full strength.
+  drawStrip(S, col, y, sx, sw, padT, h) {
+    const ctx = this.ctx, lastOf = (s) => s.pts[s.pts.length - 1][1];
+    const side = (s) => (s.dir != null ? s.dir : Math.sign(lastOf(s))), up = S.filter((s) => side(s) > 0).length, dn = S.filter((s) => side(s) < 0).length;
+    ctx.fillStyle = col.grid; ctx.fillRect(sx, padT, sw, h);
+    const y0 = Math.max(padT, Math.min(padT + h, y(0)));
+    ctx.fillStyle = col.axis; ctx.fillRect(sx - 10, Math.round(y0), sw + 10, 1);
+    const bar = (s, strong) => {
+      const v = lastOf(s), yy = Math.round(y(v)) + 0.5, len = Math.max(4, (Number.isFinite(s.bar) ? s.bar : 0.5) * sw);
+      ctx.strokeStyle = v >= 0 ? col.up : col.down; ctx.globalAlpha = strong ? 1 : 0.55; ctx.lineWidth = strong ? 2.5 : 1;
+      ctx.beginPath(); ctx.moveTo(sx, yy); ctx.lineTo(sx + len, yy); ctx.stroke();
+    };
+    for (const s of S) if (s.sym !== this.sel && s.sym !== this.hov) bar(s, false);
+    for (const s of S) if (s.sym === this.sel || s.sym === this.hov) bar(s, true);
+    ctx.globalAlpha = 1;
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.font = '700 15px "Space Grotesk", Inter, sans-serif';
+    ctx.fillStyle = col.up; ctx.fillText(`▲ ${up}`, sx, padT - 8);
+    ctx.fillStyle = col.down; ctx.textBaseline = 'top'; ctx.fillText(`▼ ${dn}`, sx, padT + h + 8);
+    ctx.font = '12px Inter, system-ui, sans-serif'; ctx.textBaseline = 'alphabetic';
+  }
+  // Where a stock's bar ends in the strip, in CSS pixels within the chart (for the board's links): {x, y} or null.
+  endOf(sym) {
+    const s = this.series.find((z) => z.sym === sym), g = this.g;
+    if (!s || !g || !s.pts.length) return null;
+    const len = Math.max(4, (Number.isFinite(s.bar) ? s.bar : 0.5) * g.stripW);
+    return { x: g.stripX + len, y: Math.max(g.padT, Math.min(g.padT + g.h, g.y(s.pts[s.pts.length - 1][1]))) };
   }
 }
 // Value of a line at time t, by straight-line interpolation; null before the first point or after the last.

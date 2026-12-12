@@ -400,3 +400,32 @@ test('star score ranks by the option\'s score and how strongly the market leans 
   // leaning the other way earns nothing rather than taking points off
   assert.equal(A.starScore({ dir: -1, score: 80 }, x, { known: 1, agree: 0 }), 40 + 5);
 });
+
+test('flow levels: nearest support and resistance each side, the block zone and reward to risk', () => {
+  const t0 = Date.UTC(2026, 11, 11, 3, 45), bar = (i, o, h, l, c, v = 1000) => [t0 + i * 300000, o, h, l, c, v];
+  const prev = [bar(-80, 100, 104, 99, 103), bar(-79, 103, 106, 102, 105)]; // previous high 106, low 99, close 105
+  // today: opens 105, dips to 104, runs to 111, now 110
+  const day = [bar(0, 105, 105.5, 104, 104.5), bar(1, 104.5, 107, 104.4, 106.8), bar(2, 106.8, 111, 106.5, 110.5), bar(3, 110.5, 110.8, 109.6, 110)];
+  const prof = A.volumeProfile(day), vw = A.vwap(day).at(-1);
+  const block = { dir: 1, top: 105.5, bot: 104, broken: false, tests: 0 };
+  const up = A.flowLevels({ dir: 1, price: 110, day, prev, prof, vwap: vw, blocks: [block], atrD: 4 });
+  // above: the day high 111, then the day low + 2 ranges (104 + 8 = 112); below: the nearest of VWAP, value area, ...
+  assert.equal(up.res[0].name, 'Day high'); assert.equal(up.res[0].price, 111);
+  assert.equal(up.res[1].price, 112);
+  assert.ok(up.sup[0].price < 110 && up.sup[1].price < up.sup[0].price, 'supports below the price, nearest first');
+  assert.ok((up.sup[0].price - up.sup[1].price) / 110 * 100 >= A.LEVEL_RULES.gap, 'kept levels are apart');
+  assert.equal(up.stop, up.sup[0]); assert.equal(up.target, up.res[0]);
+  assert.ok(Math.abs(up.rr - (111 - 110) / (110 - up.sup[0].price)) < 1e-9);
+  assert.ok(Math.abs(up.risk - ((110 - up.sup[0].price) / 110) * 100) < 1e-9);
+  assert.equal(up.zone, null, 'the bullish block is far below');
+  // price back in the block: it becomes the zone
+  const inBlock = A.flowLevels({ dir: 1, price: 105, day, prev, prof, vwap: vw, blocks: [block], atrD: 4 });
+  assert.equal(inBlock.zone.top, 105.5); assert.equal(inBlock.zone.status, 'in');
+  // a fall: the stop is the first resistance, the target the first support
+  const dn = A.flowLevels({ dir: -1, price: 110, day, prev, prof, vwap: vw, blocks: [], atrD: 4 });
+  assert.equal(dn.stop, dn.res[0]); assert.equal(dn.target, dn.sup[0]);
+  // nothing above and no daily range: no target, so no reward to risk
+  const top = A.flowLevels({ dir: 1, price: 111.5, day, prev, prof, vwap: vw, blocks: [] });
+  assert.equal(top.res.length, 0); assert.equal(top.target, undefined); assert.ok(Number.isNaN(top.rr));
+  assert.equal(A.flowLevels({ dir: 1, price: 110, day: [], prev }), null);
+});

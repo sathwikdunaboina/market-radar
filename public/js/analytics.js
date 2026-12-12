@@ -575,6 +575,40 @@ export function nearestBlock(blocks, price, dir, rules = OB_RULES) {
   return best;
 }
 
+// Support and resistance around the price for the flow board, and a plan for trading the day's direction.
+// x: {dir, price, day (today's 5-minute bars), prev (the previous session's bars), prof (volumeProfile of today),
+// vwap, blocks (orderBlocks), atrD (average daily range, optional)}.
+// Levels come from today's session (high, low, open, VWAP, busiest price, value area), the previous session (high,
+// low, close) and unbroken order blocks; where the price is beyond all of them, from the average daily range measured
+// from today's low (up) or high (down), at 1, 1.5 and 2 ranges. Two are kept each side, nearest first, skipping any
+// within `gap`% of the price or of a level already kept. For a rise the stop is the first support and the target
+// the first resistance, and the reverse for a fall. zone: the order block on the trade's side when the price is in
+// it or near it.
+export const LEVEL_RULES = { gap: 0.15 };
+export function flowLevels(x, rules = LEVEL_RULES) {
+  const p = x.price, day = x.day || [], prev = x.prev || [];
+  if (!(p > 0) || !day.length) return null;
+  const hi = Math.max(...day.map((b) => b[H])), lo = Math.min(...day.map((b) => b[L]));
+  const cand = [['Day high', hi], ['Day low', lo], ['Open', day[0][O]], ['VWAP', x.vwap]];
+  if (x.prof) cand.push(['Busiest price', x.prof.poc], ['Value area high', x.prof.vaHi], ['Value area low', x.prof.vaLo]);
+  if (prev.length) cand.push(['Previous high', Math.max(...prev.map((b) => b[H]))], ['Previous low', Math.min(...prev.map((b) => b[L]))], ['Previous close', prev[prev.length - 1][C]]);
+  for (const b of x.blocks || []) if (!b.broken) cand.push([`${b.dir > 0 ? 'Bullish' : 'Bearish'} block`, b.dir > 0 ? b.top : b.bot], [`${b.dir > 0 ? 'Bullish' : 'Bearish'} block`, b.dir > 0 ? b.bot : b.top]);
+  if (x.atrD > 0) for (const k of [1, 1.5, 2]) cand.push([`Low + ${k} day range`, lo + k * x.atrD], [`High − ${k} day range`, hi - k * x.atrD]);
+  const near = (a, b) => (Math.abs(a - b) / p) * 100 < rules.gap;
+  const side = (s) => {
+    const out = [];
+    for (const [name, v] of cand.filter(([, v]) => Number.isFinite(v) && v > 0 && s * (v - p) > 0 && !near(v, p)).sort((a, b) => s * (a[1] - b[1]))) {
+      if (!out.some((o) => near(o.price, v))) out.push({ name, price: v });
+    }
+    return out.slice(0, 2);
+  };
+  const sup = side(-1), res = side(1), d = x.dir;
+  const stop = d > 0 ? sup[0] : d < 0 ? res[0] : null, target = d > 0 ? res[0] : d < 0 ? sup[0] : null;
+  const rr = stop && target ? Math.abs(target.price - p) / Math.abs(p - stop.price) : NaN;
+  const ob = d ? nearestBlock(x.blocks || [], p, d) : null;
+  return { sup, res, stop, target, rr, risk: stop ? (Math.abs(p - stop.price) / p) * 100 : NaN, zone: ob && ob.status !== 'away' ? ob : null };
+}
+
 // Futures open interest against the price move: the classic four readings.
 export function oiBuildup(pct, oiChgPct) {
   if (!Number.isFinite(pct) || !Number.isFinite(oiChgPct) || !pct || !oiChgPct) return null;

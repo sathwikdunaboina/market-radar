@@ -464,10 +464,62 @@ button.icard:hover{border-color:var(--axis);transform:translateY(-1px)}
 .lg i:first-child{margin-left:0}
 .lg i.ln{height:0;width:14px;border-top:2px dashed;border-radius:0}
 .lg i.bx{border:1px solid var(--muted);background:color-mix(in srgb,var(--muted) 16%,transparent)}
-.fl-top{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:16px}
-.fan{height:360px;position:relative}
-.fan canvas,.insp-c canvas{display:block;width:100%;height:100%}
-.fl-secs{display:flex;flex-direction:column;gap:1px;max-height:360px;overflow:auto;scrollbar-width:thin}
+.insp-c canvas{display:block;width:100%;height:100%}
+.fl-secs{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:1px 12px}
+/* Flow board: fan with its split column, links, ranked tiles each side, setup cards */
+.fb-g{position:relative;display:grid;grid-template-columns:minmax(240px,1fr) 34px minmax(0,456px) minmax(270px,300px);grid-template-areas:"fan gap tiles cards";column-gap:10px;row-gap:14px}
+.fb-fan{grid-area:fan;position:relative;min-height:540px}
+.fb-fan canvas{position:absolute;inset:0;display:block;width:100%;height:100%}
+.fb-tiles{grid-area:tiles;display:flex;flex-direction:column;gap:12px;position:relative;z-index:2;min-width:0}
+.fb-side{border-radius:12px;padding:8px;display:flex;flex-direction:column;gap:6px;background:color-mix(in srgb,var(--up) 5%,transparent);border:1px solid color-mix(in srgb,var(--up) 28%,var(--line))}
+.fb-side.bear{background:color-mix(in srgb,var(--down) 5%,transparent);border-color:color-mix(in srgb,var(--down) 28%,var(--line))}
+.fb-sh{display:flex;align-items:baseline;gap:8px;font-size:13px;padding:0 2px}
+.fb-side.bull .fb-sh b{color:var(--upt)}.fb-side.bear .fb-sh b{color:var(--downt)}
+.fb-sh .note{font-size:12px;margin-left:auto;text-align:right}
+.fb-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.ft.fbt{gap:3px;padding:6px 8px 7px;border-radius:9px}
+.fbt-h{display:flex;justify-content:space-between;align-items:baseline;gap:4px}
+.fbt-h b{font-size:13px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fbt-r{font-size:11px;color:var(--muted);font-weight:600}
+.fbt-m{display:flex;justify-content:space-between;align-items:baseline;gap:4px;font-size:12px;white-space:nowrap}
+.fbt-m .num{font-weight:600}
+.fbt-b{font-size:10.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis}
+.fbt-b.up{color:var(--upt)}.fbt-b.down{color:var(--downt)}
+.fb-cards{grid-area:cards;display:flex;flex-direction:column;gap:10px;position:relative;z-index:2;min-width:0}
+.fb-links{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:1;overflow:visible}
+.fb-links path{fill:none;stroke-width:1;opacity:.38}
+.fb-links path.on{opacity:1;stroke-width:2}
+.fb-links .up{stroke:var(--up)}.fb-links .down{stroke:var(--down)}
+.fb-links circle.up{fill:var(--up);stroke:none}.fb-links circle.down{fill:var(--down);stroke:none}
+.sc2{all:unset;box-sizing:border-box;display:flex;flex-direction:column;gap:5px;padding:9px 12px;border-radius:12px;cursor:pointer;min-width:0;border:1px solid color-mix(in srgb,var(--up) 35%,var(--line));background:linear-gradient(180deg,color-mix(in srgb,var(--up) 9%,var(--panel2)),var(--panel2) 60%);transition:border-color .15s}
+.sc2.bear{border-color:color-mix(in srgb,var(--down) 35%,var(--line));background:linear-gradient(180deg,color-mix(in srgb,var(--down) 9%,var(--panel2)),var(--panel2) 60%)}
+.sc2:hover{border-color:var(--upt)}.sc2.bear:hover{border-color:var(--downt)}
+.sc2.on{box-shadow:0 0 0 2px var(--accent) inset}
+.sc2:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.sc2-h{display:flex;align-items:baseline;gap:8px;min-width:0}
+.sc2-s{font:700 16px "Space Grotesk",Inter,sans-serif;white-space:nowrap}
+.sc2-h .note{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px}
+.sc2-tag{margin-left:auto;font-size:11px;font-weight:600;padding:2px 8px;border-radius:999px;white-space:nowrap;background:color-mix(in srgb,var(--up) 20%,transparent);color:var(--upt)}
+.sc2.bear .sc2-tag{background:color-mix(in srgb,var(--down) 18%,transparent);color:var(--downt)}
+.sc2-tag b{font-size:12px}
+.sc2-px{display:flex;align-items:baseline;gap:10px;font-size:13px}
+.sc2-pct{font:700 21px "Space Grotesk",Inter,sans-serif;letter-spacing:-.01em}
+.sc2-rk{color:var(--muted);font-size:12px;font-weight:600}
+.sc2-rr{margin-left:auto;font-size:12px;color:var(--muted);white-space:nowrap}.sc2-rr b{color:var(--ink)}
+.sc2-ch{display:grid;grid-template-columns:minmax(0,1fr) 76px;gap:4px;height:58px}
+.sc2-ch svg{display:block;overflow:visible}
+.sc2-ll{position:relative;font-size:10.5px;line-height:12px;white-space:nowrap}
+.sc2-ll span{position:absolute;left:0}
+.sc2-lv{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+.sc2-lv>span{display:flex;flex-direction:column;gap:1px;min-width:0}
+.sc2-lv .note{font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sc2-lv b{font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sc2-f{display:flex;justify-content:space-between;gap:8px;font-size:11.5px;color:var(--muted);white-space:nowrap}
+.sc2-f>span:first-child{overflow:hidden;text-overflow:ellipsis}
+.sc2-f b{color:var(--ink)}.sc2-f b.up{color:var(--upt)}.sc2-f b.down{color:var(--downt)}
+@media (max-width:1240px){.fb-g{grid-template-columns:minmax(220px,1fr) 30px minmax(0,440px);grid-template-areas:"fan gap tiles" "cards cards cards"}.fb-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:860px){.fb-g{grid-template-columns:minmax(0,1fr);grid-template-areas:"fan" "tiles" "cards"}.fb-fan{min-height:320px}.fb-links{display:none}}
+@media (max-width:600px){.fb-cards{grid-template-columns:minmax(0,1fr)}.fb-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.fb-fan{min-height:300px}}
 .fs{all:unset;box-sizing:border-box;display:grid;grid-template-columns:minmax(0,1fr) 44px 4.6em;gap:10px;align-items:center;padding:6px 8px;border-radius:8px;cursor:pointer;font-size:13px}
 .fs:hover{background:var(--panel2)}
 .fs.on{background:var(--panel2);box-shadow:inset 3px 0 0 var(--accent)}
@@ -510,7 +562,6 @@ button.icard:hover{border-color:var(--axis);transform:translateY(-1px)}
 .flsb{height:7px;border-radius:4px;background:var(--track);overflow:hidden}
 .flsb i{display:block;height:100%;border-radius:4px}
 @media (max-width:1180px){.insp{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.insp-c.chart{grid-column:1/-1}}
-@media (max-width:1000px){.fl-top{grid-template-columns:minmax(0,1fr)}.fl-secs{max-height:none;display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr))}}
 @media (max-width:1180px){.icards{grid-template-columns:repeat(3,minmax(0,1fr))}.trio{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.trio>.panel:last-child{grid-column:1/-1}}
 @media (min-width:601px) and (max-width:1889px){.ti{display:none}.tabs a{padding:10px 10px}}
 @media (max-width:1569px){.tabs{order:3;flex-basis:100%}}
@@ -543,7 +594,7 @@ button.icard:hover{border-color:var(--axis);transform:translateY(-1px)}
   .find{margin-left:0;width:100%}.find input{width:100%}
   .hp.two{grid-template-columns:minmax(0,1fr)}.hp.two>.hp-row:nth-child(2){border-top:1px solid var(--grid)}
   .pin-bar .find{flex:1 1 auto;width:auto}.pin-bar .find input{width:100%}
-  .fan{height:300px}.fl-secs{max-height:300px}.insp{grid-template-columns:minmax(0,1fr)}.insp-c.chart{height:300px}.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}.insp-b{margin-left:0}.lg{margin-left:0}
+  .insp{grid-template-columns:minmax(0,1fr)}.insp-c.chart{height:300px}.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}.insp-b{margin-left:0}.lg{margin-left:0}
   .pk-empty{flex-direction:column;text-align:center}
   .stiles{grid-template-columns:repeat(2,minmax(0,1fr))}
 }

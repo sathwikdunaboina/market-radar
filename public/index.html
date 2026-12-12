@@ -293,17 +293,23 @@
       <div class="seg" id="fl-sort" role="group" aria-label="Sort tiles by"><span class="seg-l">Sort</span><button data-sort="move">Biggest move</button><button data-sort="score">Flow score</button><button data-sort="block">Near an order block</button></div>
       <label class="sel"><span class="seg-l">Sector</span><select id="fl-sec" aria-label="Sector"></select></label>
     </div>
-    <div class="fl-top">
-      <div class="panel">
-        <div class="ph"><h2>Session fan</h2><span class="note" id="fl-fan-n"></span><span class="lg"><i style="background:var(--up)"></i>Up on the day <i style="background:var(--down)"></i>Down</span></div>
-        <div class="fan" id="fl-fan"></div>
-      </div>
-      <div class="panel">
-        <div class="ph"><h2>Sectors</h2><span class="note">F&amp;O members, average change</span></div>
-        <div class="fl-secs" id="fl-secs"></div>
+    <div class="panel fb" id="fl-board">
+      <div class="ph"><h2>Flow board</h2><span class="note" id="fl-fan-n"></span><span class="lg"><i style="background:var(--up)"></i>Up on the day <i style="background:var(--down)"></i>Down · bar length: flow score</span></div>
+      <div class="fb-g">
+        <div class="fb-fan" id="fl-fan"></div>
+        <div class="fb-tiles">
+          <div class="fb-side bull" id="fl-bb-w"><div class="fb-sh"><b>▲ Bullish</b><span class="note" id="fl-bb-n"></span></div><div class="fb-grid" id="fl-bb"></div></div>
+          <div class="fb-side bear" id="fl-bs-w"><div class="fb-sh"><b>▼ Bearish</b><span class="note" id="fl-bs-n"></span></div><div class="fb-grid" id="fl-bs"></div></div>
+        </div>
+        <div class="fb-cards" id="fl-cards"></div>
+        <svg class="fb-links" id="fl-links" aria-hidden="true"></svg>
       </div>
     </div>
     <div class="panel fl-insp" id="fl-insp"></div>
+    <div class="panel">
+      <div class="ph"><h2>Sectors</h2><span class="note">F&amp;O members, average change. Tap one to show only its stocks.</span></div>
+      <div class="fl-secs" id="fl-secs"></div>
+    </div>
     <div class="panel">
       <div class="ph"><h2 id="fl-bull-h">Bullish</h2><span class="note" id="fl-bull-n"></span><span class="lg"><i style="background:var(--up)"></i>Bought <i style="background:var(--down)"></i>Sold <i class="ln" style="border-color:var(--s1)"></i>VWAP <i class="bx"></i>Order block</span></div>
       <div class="tiles" id="fl-bull"></div>
@@ -314,7 +320,8 @@
     </div>
     <details class="panel pk-how">
       <summary>How to read order flow</summary>
-      <p><b>Session fan.</b> One line per F&amp;O stock: its change from the previous close through today, on 5-minute bars. A wide fan with most lines above zero is a broad rally; lines bunched near zero mean a quiet market.</p>
+      <p><b>Flow board.</b> The session fan on the left: one line per F&amp;O stock, its change from the previous close through today on 5-minute bars. A wide fan with most lines above zero is a broad rally; lines bunched near zero mean a quiet market. The lines end in the split column, a bar per stock at its change now (longer for a higher flow score), with the number of stocks up and down. Links run from there to the strongest stocks on each side, ranked 01, 02, … by the sort you choose, and the top two each way get a setup card.</p>
+      <p><b>Setup cards.</b> The flow score, the day's change, today's price with VWAP and the nearest levels, and the futures build-up with the change in open interest. Levels come from today's high, low, open, VWAP, busiest price and value area, the previous session's high, low and close, and unbroken order blocks; a stock beyond all of them gets levels from its average daily range (14 days) measured from today's low, or high for a fall. The zone is the order block on the trade's side when the price is in it or within 0.5%. Reward to risk takes the first level each way: for a rise, the first resistance as the target and the first support as the stop. Levels are reference points, not predictions.</p>
       <p><b>Volume at price.</b> Each tile stacks today's volume by price, highest price at the top. A bar's volume is spread over its high-low range, and the share bought is estimated from where the bar closed in that range: green for bought, red for sold. These are estimates from 5-minute candles, not a record of every trade. The brightest rows are the value area, which holds 70% of the day's volume, and the outlined row is the busiest price (point of control). The blue dashed line is VWAP, the white mark the last price.</p>
       <p><b>Order blocks.</b> A bullish block is the last down bar before a burst of up bars that breaks above the highs of the previous eight bars and moves at least 1.5 ATR. Traders watch the block's range for buyers to step in again if price comes back. It stops counting once a bar closes below it. Bearish blocks are the mirror image. Only today's and the previous session's 5-minute bars are used.</p>
       <p><b>Futures build-up</b> (needs Upstox): price up with open interest up is long build-up, price up with OI down short covering, price down with OI up short build-up, and price down with OI down long unwinding.</p>
