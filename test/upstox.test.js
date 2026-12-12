@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { statSync, rmSync } from 'node:fs';
+import { statSync, rmSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { decodeFeedResponse, tokenExpiry, parseCandles, parseQuotes, normalizeUpstoxChain, parseInstruments } from '../lib/upstox.js';
 import { parseFnoLots } from '../lib/providers.js';
@@ -87,9 +88,9 @@ function startServer(t, port, env) {
   const files = { UPSTOX_TOKEN_FILE: tmp('token'), UPSTOX_INSTRUMENTS_CACHE: tmp('instruments'), IV_HISTORY_FILE: tmp('iv'), OI_HISTORY_FILE: tmp('oi'), PARTICIPANTS_FILE: tmp('part'), RISK_ALERTS_FILE: tmp('risk'), JOURNAL_FILE: tmp('journal') };
   const child = spawn(process.execPath, ['server.js'], {
     cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, PORT: String(port), YAHOO: 'off', NSE_PARTICIPANT_URL: 'off', UNIVERSE_FILE: path.join(ROOT, 'test/fixtures/universe.json'), UPSTOX_ACCESS_TOKEN: '', ...files, ...env },
+    env: { ...process.env, PORT: String(port), YAHOO: 'off', NSE_PARTICIPANT_URL: 'off', UNIVERSE_FILE: path.join(ROOT, 'test/fixtures/universe.json'), UPSTOX_ACCESS_TOKEN: '', MARKET_CACHE_FILE: 'off', ...files, ...env },
   });
-  const srv = { log: '', files, base: `http://127.0.0.1:${port}` };
+  const srv = { log: '', files, child, base: `http://127.0.0.1:${port}` };
   child.stdout.on('data', (d) => (srv.log += d)); child.stderr.on('data', (d) => (srv.log += d));
   t.after(() => { child.kill(); for (const f of Object.values(files)) rmSync(f, { force: true }); });
   srv.get = (p, o) => fetch(srv.base + p, o);
@@ -216,4 +217,42 @@ test('stream ticks over the Upstox WebSocket feed into prices', { timeout: 60000
   assert.ok(a.c.length >= 3, 'previous session and today');
   assert.deepEqual([a.oi, a.prevOi], [5500, 5000]);
   assert.ok(fake.paths.some((p) => /historical-candle\/intraday\/NSE_EQ%7CINE000A00001\/minutes\/5$/.test(p)), 'today\'s 5-minute candles');
+});
+
+test('a restart comes back at once with the saved prices and the day\'s order flow', { timeout: 60000 }, async (t) => {
+  const fake = await fakeUpstox({ stream: true });
+  t.after(() => fake.close());
+  const fport = fake.address().port, cache = path.join(os.tmpdir(), `mr-cache-${process.pid}.json`);
+  t.after(() => rmSync(cache, { force: true }));
+  const env = {
+    UPSTOX_ACCESS_TOKEN: 'tok-123', UPSTOX_API_BASE: `http://127.0.0.1:${fport}`, UPSTOX_INSTRUMENTS_URL: `http://127.0.0.1:${fport}/NSE.json.gz`,
+    NSE_FNO_URL: `http://127.0.0.1:${fport}/missing.csv`, FNO_MIN: '1', MARKET_CACHE_FILE: cache,
+  };
+  const a = startServer(t, 18768, env);
+  const f = await a.until(async () => { const f = await a.j('/api/flow'); return f.stocks.AAA && f.stocks.AAA.oi && f; });
+  const m = await a.j('/api/market');
+  a.child.kill('SIGTERM'); await once(a.child, 'exit');
+  assert.ok(existsSync(cache), 'saved when the server stops');
+
+  // Started again with no network at all: the saved prices and the book are there before any fetch.
+  const b = startServer(t, 18769, { ...env, NO_FETCH: '1' });
+  const m2 = await b.until(async () => { const r = await b.get('/api/market'); return r.status === 200 && r.json(); });
+  assert.equal(m2.source, 'upstox');
+  assert.deepEqual(m2.stocks.BBB.at(-1), m.stocks.BBB.at(-1));
+  const f2 = await b.j('/api/flow');
+  assert.equal(f2.covered, 1); assert.deepEqual(f2.stocks.AAA.c, f.stocks.AAA.c); assert.equal(f2.stocks.AAA.oi, f.stocks.AAA.oi);
+  assert.match(b.log, /\[cache\] 2 stocks' prices and order flow for 1 from/);
+  b.child.kill(); await once(b.child, 'exit');
+
+  // A file saved on an earlier day brings back prices but not the order flow; one older than four days, nothing.
+  const j = JSON.parse(readFileSync(cache, 'utf8'));
+  writeFileSync(cache, JSON.stringify({ ...j, savedAt: j.savedAt - 86400e3 }));
+  const c = startServer(t, 18770, { ...env, NO_FETCH: '1' });
+  await c.until(async () => (await c.get('/api/market')).status === 200);
+  assert.equal((await c.j('/api/flow')).covered, 0);
+  c.child.kill(); await once(c.child, 'exit');
+  writeFileSync(cache, JSON.stringify({ ...j, savedAt: j.savedAt - 5 * 86400e3 }));
+  const d = startServer(t, 18771, { ...env, NO_FETCH: '1' });
+  await d.until(() => d.j('/api/health'));
+  assert.equal((await d.get('/api/market')).status, 503);
 });

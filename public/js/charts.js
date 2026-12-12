@@ -58,7 +58,8 @@ export class CandleChart {
     if (this.cv.width !== Math.round(W * dpr) || this.cv.height !== Math.round(H * dpr)) { this.cv.width = Math.round(W * dpr); this.cv.height = Math.round(H * dpr); }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, W, H);
-    const col = { up: cssVar('--up'), down: cssVar('--down'), grid: cssVar('--grid'), axis: cssVar('--axis'), ink: cssVar('--ink'), muted: cssVar('--muted'), panel: cssVar('--panel'), accent: cssVar('--accent') };
+    const cs = getComputedStyle(document.documentElement), v = (n) => cs.getPropertyValue(n).trim();
+    const col = { up: v('--up'), down: v('--down'), grid: v('--grid'), axis: v('--axis'), ink: v('--ink'), muted: v('--muted'), panel: v('--panel'), accent: v('--accent') };
     ctx.font = '12px Inter, system-ui, sans-serif';
     const c = this.c, n = c.length;
     if (!n) { ctx.fillStyle = col.muted; ctx.textAlign = 'center'; ctx.fillText('Waiting for data…', W / 2, H / 2); return; }
@@ -322,7 +323,8 @@ export class FanChart {
     const dpr = window.devicePixelRatio || 1, ctx = this.ctx;
     if (this.cv.width !== Math.round(W * dpr) || this.cv.height !== Math.round(H * dpr)) { this.cv.width = Math.round(W * dpr); this.cv.height = Math.round(H * dpr); }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
-    const col = { up: cssVar('--up'), down: cssVar('--down'), grid: cssVar('--grid'), axis: cssVar('--axis'), ink: cssVar('--ink'), muted: cssVar('--muted'), panel: cssVar('--panel') };
+    const cs = getComputedStyle(document.documentElement), v = (n) => cs.getPropertyValue(n).trim();
+    const col = { up: v('--up'), down: v('--down'), grid: v('--grid'), axis: v('--axis'), ink: v('--ink'), muted: v('--muted'), panel: v('--panel') };
     ctx.font = '12px Inter, system-ui, sans-serif';
     const S = this.series.filter((s) => s.pts.length);
     if (!S.length) { ctx.fillStyle = col.muted; ctx.textAlign = 'center'; ctx.fillText('Waiting for data…', W / 2, H / 2); this.g = null; this.onDraw(); return; }
@@ -401,13 +403,16 @@ export class FanChart {
     ctx.fillStyle = col.grid; ctx.fillRect(sx, padT, sw, h);
     const y0 = Math.max(padT, Math.min(padT + h, y(0)));
     ctx.fillStyle = col.axis; ctx.fillRect(sx - 10, Math.round(y0), sw + 10, 1);
-    const bar = (s, strong) => {
-      const v = lastOf(s), yy = Math.round(y(v)) + 0.5, len = Math.max(4, (Number.isFinite(s.bar) ? s.bar : 0.5) * sw);
-      ctx.strokeStyle = v >= 0 ? col.up : col.down; ctx.globalAlpha = strong ? 1 : 0.55; ctx.lineWidth = strong ? 2.5 : 1;
-      ctx.beginPath(); ctx.moveTo(sx, yy); ctx.lineTo(sx + len, yy); ctx.stroke();
-    };
-    for (const s of S) if (s.sym !== this.sel && s.sym !== this.hov) bar(s, false);
-    for (const s of S) if (s.sym === this.sel || s.sym === this.hov) bar(s, true);
+    const seg = (s) => { const yy = Math.round(y(lastOf(s))) + 0.5; ctx.moveTo(sx, yy); ctx.lineTo(sx + Math.max(4, (Number.isFinite(s.bar) ? s.bar : 0.5) * sw), yy); };
+    const strong = (s) => s.sym === this.sel || s.sym === this.hov;
+    ctx.globalAlpha = 0.55; ctx.lineWidth = 1;
+    for (const [sign, c] of [[1, col.up], [-1, col.down]]) { // one path per colour: a stroke per bar is slow with 200 stocks
+      ctx.beginPath();
+      for (const s of S) if (!strong(s) && (lastOf(s) >= 0 ? 1 : -1) === sign) seg(s);
+      ctx.strokeStyle = c; ctx.stroke();
+    }
+    ctx.globalAlpha = 1; ctx.lineWidth = 2.5;
+    for (const s of S) if (strong(s)) { ctx.strokeStyle = lastOf(s) >= 0 ? col.up : col.down; ctx.beginPath(); seg(s); ctx.stroke(); }
     ctx.globalAlpha = 1;
     ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.font = '700 15px "Space Grotesk", Inter, sans-serif';
     ctx.fillStyle = col.up; ctx.fillText(`▲ ${up}`, sx, padT - 8);

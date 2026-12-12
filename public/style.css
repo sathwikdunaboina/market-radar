@@ -497,8 +497,8 @@ button.icard:hover{border-color:var(--axis);transform:translateY(-1px)}
 .sc2.on{box-shadow:0 0 0 2px var(--accent) inset}
 .sc2:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .sc2-h{display:flex;align-items:baseline;gap:8px;min-width:0}
-.sc2-s{font:700 16px "Space Grotesk",Inter,sans-serif;white-space:nowrap}
-.sc2-h .note{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px}
+.sc2-s{font:700 16px "Space Grotesk",Inter,sans-serif;white-space:nowrap;flex:none}
+.sc2-h .note{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px;min-width:0}
 .sc2-tag{margin-left:auto;font-size:11px;font-weight:600;padding:2px 8px;border-radius:999px;white-space:nowrap;background:color-mix(in srgb,var(--up) 20%,transparent);color:var(--upt)}
 .sc2.bear .sc2-tag{background:color-mix(in srgb,var(--down) 18%,transparent);color:var(--downt)}
 .sc2-tag b{font-size:12px}

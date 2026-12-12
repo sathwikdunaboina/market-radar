@@ -6,8 +6,20 @@
 <title>Market Radar</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap">
+<!-- The font stylesheet loads without holding up the page; until it arrives, the system font shows. -->
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" media="print" onload="this.media='all'">
 <link rel="stylesheet" href="style.css">
+<!-- Fetch every script at once rather than one import at a time. -->
+<link rel="modulepreload" href="js/app.js">
+<link rel="modulepreload" href="js/ui.js">
+<link rel="modulepreload" href="js/analytics.js">
+<link rel="modulepreload" href="js/data.js">
+<link rel="modulepreload" href="js/charts.js">
+<link rel="modulepreload" href="js/demo.js">
+<link rel="modulepreload" href="js/headlines.js">
+<link rel="modulepreload" href="js/desk.js">
+<link rel="modulepreload" href="js/news.js">
+<link rel="modulepreload" href="js/star.js">
 <script>try { if (localStorage.getItem('mr-theme') === 'light') document.documentElement.dataset.theme = 'light'; } catch (e) { /* storage unavailable */ }</script>
 </head>
 <body>

@@ -7,7 +7,7 @@ import * as bot from '../lib/bot.js';
 
 process.env.NO_FETCH = '1';
 process.env.PORT = '18765';
-for (const k of ['IV_HISTORY_FILE', 'OI_HISTORY_FILE', 'PARTICIPANTS_FILE', 'RISK_ALERTS_FILE', 'JOURNAL_FILE', 'NEWS_FILE']) process.env[k] = path.join(os.tmpdir(), `mr-test-${k}-${process.pid}.json`);
+for (const k of ['IV_HISTORY_FILE', 'OI_HISTORY_FILE', 'PARTICIPANTS_FILE', 'RISK_ALERTS_FILE', 'JOURNAL_FILE', 'NEWS_FILE', 'MARKET_CACHE_FILE']) process.env[k] = path.join(os.tmpdir(), `mr-test-${k}-${process.pid}.json`);
 const { start } = await import('../server.js');
 const srv = start();
 await new Promise((r) => srv.once('listening', r));
@@ -22,6 +22,15 @@ test('server serves the app and answers the API without network', async () => {
   assert.match(await page.text(), /Market Radar/);
   const js = await fetch(base + '/js/app.js');
   assert.match(js.headers.get('content-type'), /javascript/);
+  // Files go out gzipped with an ETag; asking again with it gets an empty 304.
+  assert.equal(js.headers.get('content-encoding'), 'gzip');
+  const tag = js.headers.get('etag');
+  assert.match(tag, /^W\/"/);
+  const again = await fetch(base + '/js/app.js', { headers: { 'If-None-Match': tag } });
+  assert.equal(again.status, 304); assert.equal((await again.arrayBuffer()).byteLength, 0);
+  const plain = await fetch(base + '/js/app.js', { headers: { 'Accept-Encoding': 'identity' } });
+  assert.equal(plain.headers.get('content-encoding'), null); assert.match(await plain.text(), /^import /);
+  assert.equal((await fetch(base + '/js')).status, 404, 'a folder is not a file');
   assert.equal((await fetch(base + '/api/market')).status, 503, 'no data before the first fetch');
   assert.equal((await fetch(base + '/..%2fserver.js')).status, 403);
   assert.equal((await fetch(base + '/api/crypto/klines?symbol=BTCUSDT')).status, 404, 'crypto is gone');

@@ -10,14 +10,24 @@ const clamp = (x, a = -1, b = 1) => Math.max(a, Math.min(b, x));
 const mean = a => (a.length ? a.reduce((s, x) => s + x, 0) / a.length : 0);
 
 // ---------- time ----------
+// These run for every candle, so the calendar date of each IST day is worked out once and kept.
+const DAY = 864e5, days = new Map();
+const istDayNo = (ms) => Math.floor((ms + IST) / DAY);
+function dayOf(n) {
+  let x = days.get(n);
+  if (!x) {
+    if (days.size > 2000) days.clear();
+    const d = new Date(n * DAY), y = d.getUTCFullYear(), m = d.getUTCMonth() + 1, dd = d.getUTCDate();
+    x = { y, m, d: dd, dow: d.getUTCDay(), key: `${y}-${String(m).padStart(2, '0')}-${String(dd).padStart(2, '0')}` };
+    days.set(n, x);
+  }
+  return x;
+}
 export function istParts(ms) {
-  const d = new Date(ms + IST);
-  return { y: d.getUTCFullYear(), m: d.getUTCMonth() + 1, d: d.getUTCDate(), dow: d.getUTCDay(), min: d.getUTCHours() * 60 + d.getUTCMinutes() };
+  const n = istDayNo(ms), x = dayOf(n);
+  return { y: x.y, m: x.m, d: x.d, dow: x.dow, min: Math.floor((ms + IST - n * DAY) / 60000) };
 }
-export function istDateKey(ms) {
-  const p = istParts(ms);
-  return `${p.y}-${String(p.m).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`;
-}
+export const istDateKey = (ms) => dayOf(istDayNo(ms)).key;
 // NSE cash session: open flag and fraction of the session elapsed (1 when closed). Exchange holidays are not modelled.
 export function marketStatus(now = Date.now()) {
   const p = istParts(now);
@@ -126,8 +136,8 @@ export function resample(c, mins, alignToSession = true) {
   return out;
 }
 export function lastSession(c, sessions = 1) {
-  const keys = [...new Set(c.map(x => istDateKey(x[T])))].slice(-sessions);
-  return c.filter(x => keys.includes(istDateKey(x[T])));
+  const keep = new Set([...new Set(c.map((x) => istDayNo(x[T])))].slice(-sessions));
+  return c.filter((x) => keep.has(istDayNo(x[T])));
 }
 
 // ---------- stock snapshot ----------
@@ -1017,11 +1027,19 @@ export function squarify(items, x, y, w, h) {
 }
 
 // ---------- formatting helpers (also used by the alert bot) ----------
+// Indian digit grouping with min to max decimals. Making a number formatter is slow, so each one is made once.
+const NF = new Map();
+export function nf(min, max = min) {
+  const k = min * 32 + max;
+  let f = NF.get(k);
+  if (!f) NF.set(k, (f = new Intl.NumberFormat('en-IN', { minimumFractionDigits: min, maximumFractionDigits: max })));
+  return f;
+}
 export function fmt(x, d = 2) {
   if (!Number.isFinite(x)) return '–';
   const ax = Math.abs(x);
   const dd = ax >= 1000 ? Math.min(d, 2) : ax >= 1 ? d : ax >= 0.01 ? 4 : 6;
-  return x.toLocaleString('en-IN', { minimumFractionDigits: dd, maximumFractionDigits: dd });
+  return nf(dd).format(x);
 }
 // A whole score with its sign: +42, −17, 0.
 export const signed = (n) => (n > 0 ? '+' : n < 0 ? '−' : '') + Math.abs(n);

@@ -46,3 +46,25 @@ test('a new data source starts over, and fetches go to the stock waited on longe
   fb.setSource('upstox');
   assert.equal(fb.covered(), 0);
 });
+
+test('the book saves and restores for a warm start, keeping fetch times but not the volume base', () => {
+  const fb = new FlowBook();
+  fb.setSymbols(['AAA', 'BBB']); fb.setSource('upstox');
+  fb.setCandles('AAA', [[at(9, 15), 100, 101, 99.5, 100.5, 1000]]);
+  fb.onTick('AAA', { ltp: 100.5, vtt: 5000, t: at(9, 16), tbq: 900, tsq: 600, atp: 100.2 });
+  fb.onTick('AAA', { ltp: 101.5, vtt: 5300, t: at(9, 18) });
+  fb.setOi('AAA', 5500, 5000);
+  const snap = JSON.parse(JSON.stringify(fb.snapshot()));
+  assert.deepEqual(Object.keys(snap.stocks), ['AAA'], 'a stock with no candles yet is left out');
+  const fb2 = new FlowBook();
+  assert.equal(fb2.restore(snap), 1);
+  assert.equal(fb2.source, 'upstox');
+  assert.deepEqual(fb2.toJSON(), { ...fb.toJSON(), total: 1 });
+  assert.equal(fb2.s.get('AAA').at, fb.s.get('AAA').at, 'fetched again only when due');
+  // The first tick after the restart sets a new volume base: trades made while the server was down are not booked.
+  fb2.onTick('AAA', { ltp: 102, vtt: 9000, t: at(9, 19) });
+  assert.equal(fb2.toJSON().stocks.AAA.tick.buy, 300);
+  fb2.onTick('AAA', { ltp: 102.5, vtt: 9100, t: at(9, 19, 30) });
+  assert.equal(fb2.toJSON().stocks.AAA.tick.buy, 400);
+  assert.equal(fb2.restore(null), 0); assert.equal(fb2.restore({ stocks: { X: { c: [] } } }), 0);
+});

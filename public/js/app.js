@@ -7,7 +7,7 @@ import { initNews } from './news.js';
 import { initStar } from './star.js';
 
 import { $, $$, esc, fT, fTS, fD, fDT, cls, P, F, inr, fig, fExp, qty, srcName, srcTag } from './ui.js';
-const crore = (x) => (x >= 1e7 ? '₹' + (x / 1e7).toLocaleString('en-IN', { maximumFractionDigits: x >= 1e9 ? 0 : 1 }) + ' Cr' : '₹' + (x / 1e5).toFixed(1) + ' L');
+const crore = (x) => (x >= 1e7 ? '₹' + A.nf(0, x >= 1e9 ? 0 : 1).format(x / 1e7) + ' Cr' : '₹' + (x / 1e5).toFixed(1) + ' L');
 // Broad lists (Nifty 50, F&O, ...) overlap the industry sectors; a stock's home sector is its first industry one.
 const isBroad = A.isBroadSector;
 const fnoList = () => new Set((U.sectors.find((s) => s.fno) || { stocks: [] }).stocks);
@@ -716,7 +716,7 @@ function renderOI(opt, os, ix) {
   let ai = 0; st.forEach((x, i) => { if (Math.abs(x.k - opt.underlying) < Math.abs(st[ai].k - opt.underlying)) ai = i; });
   const rows = st.slice(Math.max(0, ai - 10), ai + 11).reverse();
   const mx = Math.max(1, ...rows.map((r) => Math.max(r.ceOI || 0, r.peOI || 0)));
-  const lakh = (x) => (x / 1e5).toLocaleString('en-IN', { maximumFractionDigits: 1 }) + ' L';
+  const lakh = (x) => A.nf(0, 1).format(x / 1e5) + ' L';
   $('#oi').innerHTML = `<div class="oi-h"><span>Put OI, support</span><span style="text-align:center">Strike</span><span>Call OI, resistance</span></div>` + rows.map((r) => {
     const tip = `Strike ${r.k}\nPut OI ${lakh(r.peOI)} (${r.peChg >= 0 ? '+' : '−'}${lakh(Math.abs(r.peChg || 0))})\nCall OI ${lakh(r.ceOI)} (${r.ceChg >= 0 ? '+' : '−'}${lakh(Math.abs(r.ceChg || 0))})`;
     return `<div class="oi-r ${r.k === st[ai].k ? 'atm' : ''} ${os && r.k === os.maxPain ? 'mp' : ''}" data-tip="${esc(tip)}"><div class="oi-l"><i style="width:${((r.peOI || 0) / mx) * 100}%"></i></div><span class="k">${esc(F(r.k, 0))}</span><div class="oi-c"><i style="width:${((r.ceOI || 0) / mx) * 100}%"></i></div></div>`;

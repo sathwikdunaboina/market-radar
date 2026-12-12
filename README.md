@@ -33,7 +33,9 @@ cd market-radar
 node server.js
 ```
 
-Open <http://localhost:8080>. The first load fetches every symbol from Yahoo Finance and takes 10 to 30 seconds; until then the page shows simulated data with a yellow banner.
+Open <http://localhost:8080>. The first load fetches every symbol from Yahoo Finance, which takes a few seconds; until then the page shows simulated data with a yellow banner. Order flow fills in over about a minute.
+
+**Restarts start warm.** The server saves the latest prices and the day's order-flow candles to `.market-cache.json` every 5 minutes and when you stop it (Ctrl+C), and reads them back when it starts. The page then has data at once, and the server fetches only what is out of date. With Upstox, the 200 days of daily history are fetched once a day rather than at every start. Order flow comes back only on the day it was saved, so a board never mixes two days; prices saved more than four days earlier are not used.
 
 The page refreshes everything on screen every minute by itself. The ticker under the tabs starts with whether NSE is open and how long until it closes or opens, shows each index with a small intraday chart (prices flash green or red as they change), and ends with a countdown to the next refresh and a **Refresh** button. With Upstox connected, prices also stream in between refreshes.
 
@@ -61,7 +63,7 @@ How it stays live:
 - **Ticks**: one WebSocket subscription for every stock and index in `universe.json` (Node 22+). The page picks up new prices every 2 seconds.
 - **If the stream drops** or goes quiet for a minute while NSE is open, the server polls Upstox quotes every 3 seconds and retries the stream after 5 minutes. On Node 18 to 21 it polls all the time, which is still real-time to within a few seconds.
 - **Candles**: 200 days of daily history once a day, plus intraday 1m / 3m / 5m / 15m candles from Upstox.
-- **Order flow**: 5-minute candles for every F&O stock, fetched one stock at a time so each is refreshed every 6 minutes in session (about 36 requests a minute, inside Upstox's candle limit of about 2,000 per 30 minutes). Live ticks keep the latest bar current in between and supply the bid and ask quantity waiting and the average traded price. Futures open interest comes from one batch quote a minute. The previous close's OI is fetched once a day per contract, one a second. Without Upstox, the screen uses Yahoo's delayed 5-minute candles, refreshed every 5 minutes, and leaves out OI and the order book.
+- **Order flow**: 5-minute candles for every F&O stock, fetched four a second until every stock has some (about a minute), then each stock again every 6 minutes in session (about 36 requests a minute, inside Upstox's candle limit of about 2,000 per 30 minutes). Live ticks keep the latest bar current in between and supply the bid and ask quantity waiting and the average traded price. Futures open interest comes from one batch quote a minute. The previous close's OI is fetched once a day per contract, one a second. Without Upstox, the screen uses Yahoo's delayed 5-minute candles, refreshed every 5 minutes, and leaves out OI and the order book.
 
 Notes:
 
@@ -80,6 +82,8 @@ set HOST=0.0.0.0 && node server.js   # Windows cmd
 ```
 
 Then open `http://<your-computer's-IP>:8080` on the phone. Only do this on a network you trust.
+
+The server sends the app's files gzipped and only sends them again when they have changed, so after the first visit a reload moves about 40 KB plus the data.
 
 ### Telegram alerts
 
@@ -117,7 +121,8 @@ Hover over a headline's dot on the screen for the words a reading came from. Rul
 | `REFRESH_SECONDS` | 60 | How often the server reloads stock prices on weekdays from 09:00 to 16:00 IST |
 | `CLOSED_REFRESH_SECONDS` | 900 | The same overnight and at weekends, when prices do not change |
 | `CONCURRENCY` | 8 | Parallel requests to Yahoo |
-| `FLOW_RATE` | 1.5 | Order flow: candle requests started per second while it catches up (each stock is still refreshed only every 6 minutes) |
+| `FLOW_RATE` / `FLOW_PARALLEL` | 4 / 4 | Order flow: candle requests started per second while it catches up, and how many at once (each stock is still refreshed only every 6 minutes). Lower them if the console shows HTTP 429 errors |
+| `MARKET_CACHE_FILE` | `.market-cache.json` | Where prices and the day's order flow are saved for a warm restart; `off` turns it off |
 | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | unset | Turn on Telegram alerts |
 | `UPSTOX_API_KEY` / `UPSTOX_API_SECRET` | unset | Your Upstox app's credentials; turns on the Upstox login |
 | `UPSTOX_REDIRECT_URI` | `http://localhost:PORT/upstox/callback` | Must match the Redirect URL in your Upstox app |

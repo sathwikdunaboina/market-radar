@@ -58,7 +58,7 @@ const signed = (x, d = 1) => (Number.isFinite(x) ? (x > 0 ? '+' : x < 0 ? '−' 
 const pct1 = (x) => (Number.isFinite(x) ? x.toFixed(1) + '%' : '–');
 const k0 = (k) => (Number.isFinite(k) ? F(k, k % 1 ? 2 : 0) : '–');
 // Rupee prices to the paisa: option premiums trade in 5-paise ticks, so 0.65 stays 0.65 rather than 0.6500.
-const px = (x) => (Number.isFinite(x) ? x.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '–');
+const px = (x) => (Number.isFinite(x) ? A.nf(2).format(x) : '–');
 const istMs = (date, time = '15:30') => Date.parse(`${date}T${time}:00+05:30`);
 // Tooltips for the canvas charts (they draw their own hover guide, so the page's [data-tip] handler leaves them alone).
 const tipFor = (fmtY) => (h, e) => {

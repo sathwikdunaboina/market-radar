@@ -4,7 +4,7 @@
 // No dependencies; needs Node.js 18+ (22+ for Upstox tick streaming).
 import http from 'node:http';
 import fs from 'node:fs/promises';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
@@ -207,7 +207,7 @@ const flow = new FlowBook({
     return (await yahooChart(sym + '.NS', { range: '5d', interval: '5m' })).candles;
   },
   every: () => (!tradingHours() ? 30 * 60000 : flow.source === 'upstox' ? 6 * 60000 : 5 * 60000),
-  rate: +env.FLOW_RATE || 1.5, parallel: 2,
+  rate: +env.FLOW_RATE || 4, parallel: +env.FLOW_PARALLEL || 4,
 });
 const flowSyms = () => (fnoGroup ? fnoGroup.stocks.filter((s) => STOCKS.includes(s)) : []);
 function syncFlow() {
@@ -256,6 +256,50 @@ const news = new NewsDesk({
   searchUrl: DEFAULT_SEARCH, searchMax: env.NEWS_SEARCH === 'off' ? 0 : 8,
   every: () => (newsHours() ? (+env.NEWS_MINUTES > 0 ? +env.NEWS_MINUTES : 10) : 60) * 60000,
 });
+
+// ---------- warm start: prices and today's order-flow candles are kept on disk ----------
+// Saved every 5 minutes and when the server stops, and read back when it starts, so a restart shows data at once
+// instead of waiting for every stock to be fetched again. Upstox's daily history is then fetched only once a day.
+// The order-flow book comes back only on the day it was saved: an older one would mix days on the board.
+const CACHE_FILE = env.MARKET_CACHE_FILE === 'off' ? '' : env.MARKET_CACHE_FILE || path.join(ROOT, '.market-cache.json');
+let savedAsOf = 0;
+function cacheBody() {
+  const pick = (o) => Object.fromEntries(Object.entries(o).map(([k, c]) => [k, round(c)]));
+  return JSON.stringify({
+    v: 1, savedAt: Date.now(),
+    market: { asOf: market.asOf, source: market.source, stocks: pick(market.stocks), indices: pick(market.indices), fullAt: market.fullAt, histDay: market.histDay },
+    flow: flow.snapshot(),
+  });
+}
+async function saveCache() {
+  if (!CACHE_FILE || !Object.keys(market.stocks).length || market.asOf === savedAsOf) return;
+  try {
+    const asOf = market.asOf;
+    await fs.writeFile(CACHE_FILE + '.tmp', cacheBody());
+    await fs.rename(CACHE_FILE + '.tmp', CACHE_FILE);
+    savedAsOf = asOf;
+  } catch (e) { console.warn(`[cache] not saved: ${e.message}`); }
+}
+function saveCacheNow() {
+  if (!CACHE_FILE || !Object.keys(market.stocks).length) return;
+  try { writeFileSync(CACHE_FILE + '.tmp', cacheBody()); renameSync(CACHE_FILE + '.tmp', CACHE_FILE); } catch (e) { console.warn(`[cache] not saved: ${e.message}`); }
+}
+function loadCache(now = Date.now()) {
+  if (!CACHE_FILE) return;
+  let j;
+  try { j = JSON.parse(readFileSync(CACHE_FILE, 'utf8')); } catch (e) { if (e.code !== 'ENOENT') console.warn(`[cache] unreadable, starting afresh: ${e.message}`); return; }
+  if (!j || j.v !== 1 || !j.market || !(now - j.savedAt < 4 * 86400e3)) return; // older than a long weekend: start afresh
+  const ok = (c) => Array.isArray(c) && c.length && c.every((x) => Array.isArray(x) && x.length === 6);
+  const ids = new Set(universe.indices.map((ix) => ix.id)), keep = new Set(STOCKS);
+  for (const [sym, c] of Object.entries(j.market.stocks || {})) if (keep.has(sym) && ok(c)) market.stocks[sym] = c;
+  for (const [id, c] of Object.entries(j.market.indices || {})) if (ids.has(id) && ok(c)) market.indices[id] = c;
+  if (!Object.keys(market.stocks).length) return;
+  Object.assign(market, { asOf: +j.market.asOf || j.savedAt, source: j.market.source === 'upstox' ? 'upstox' : 'yahoo', fullAt: j.market.fullAt || {}, histDay: j.market.histDay || {}, body: null });
+  savedAsOf = market.asOf;
+  const book = istDateKey(j.savedAt) === istDateKey(now) && j.flow && j.flow.source === market.source ? flow.restore(j.flow) : 0;
+  const when = new Date(j.savedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' });
+  console.log(`[cache] ${Object.keys(market.stocks).length} stocks' prices${book ? ` and order flow for ${book}` : ''} from ${when} IST, until the first fetch`);
+}
 
 let refreshing = null;
 function refreshMarket() {
@@ -428,11 +472,16 @@ async function readJson(req) {
 // ---------- HTTP ----------
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
 
+// A body that many requests share (the market, order flow) is packed once, and its gzip made once, by pack().
+const pack = (obj) => ({ raw: Buffer.from(JSON.stringify(obj)), gz: null });
+const wantsGzip = (req) => /\bgzip\b/.test(req.headers['accept-encoding'] || '');
 function send(req, res, status, obj) {
-  const body = Buffer.isBuffer(obj) ? obj : Buffer.from(JSON.stringify(obj));
-  const gz = /\bgzip\b/.test(req.headers['accept-encoding'] || '') && body.length > 1024;
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...(gz ? { 'Content-Encoding': 'gzip' } : {}) });
-  res.end(gz ? zlib.gzipSync(body) : body);
+  const packed = obj && Buffer.isBuffer(obj.raw) ? obj : null;
+  const body = packed ? packed.raw : Buffer.isBuffer(obj) ? obj : Buffer.from(JSON.stringify(obj));
+  const gz = wantsGzip(req) && body.length > 1024;
+  const out = !gz ? body : packed ? (packed.gz ||= zlib.gzipSync(body)) : zlib.gzipSync(body);
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': out.length, Vary: 'Accept-Encoding', ...(gz ? { 'Content-Encoding': 'gzip' } : {}) });
+  res.end(out);
 }
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 function page(res, status, title, text) {
@@ -440,6 +489,7 @@ function page(res, status, title, text) {
   res.end(`<!DOCTYPE html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><body style="font:16px/1.5 system-ui,sans-serif;background:#0e1116;color:#e8edf3;max-width:640px;margin:10vh auto;padding:0 20px"><h1 style="font-size:26px">${esc(title)}</h1><p>${esc(text)}</p><p><a style="color:#4c8dff" href="/">Back to Market Radar</a></p>`);
 }
 
+let flowBody = null;
 async function api(req, res, url) {
   const q = url.searchParams;
   switch (url.pathname) {
@@ -449,7 +499,7 @@ async function api(req, res, url) {
       if (!Object.keys(market.stocks).length) return send(req, res, 503, { error: 'Market data not loaded yet.' });
       if (!market.body) {
         const pick = (o) => Object.fromEntries(Object.entries(o).map(([k, c]) => [k, round(c.slice(-90))]));
-        market.body = Buffer.from(JSON.stringify({ asOf: market.asOf, source: market.source, failed: market.failed, stocks: pick(market.stocks), indices: pick(market.indices) }));
+        market.body = pack({ asOf: market.asOf, source: market.source, failed: market.failed, stocks: pick(market.stocks), indices: pick(market.indices) });
       }
       return send(req, res, 200, market.body);
     }
@@ -469,8 +519,9 @@ async function api(req, res, url) {
       try { return send(req, res, 200, await optionChain(String(q.get('symbol') || '').toUpperCase(), expiry)); }
       catch (e) { if (e.status === 404) return send(req, res, 404, { error: e.message }); throw e; }
     }
-    case '/api/flow':
-      return send(req, res, 200, { asOf: Date.now(), feed: up.status().feed, ...flow.toJSON() });
+    case '/api/flow': // about 1.5 MB for 200 stocks, so built at most once every 2 seconds however many pages ask
+      if (!flowBody || Date.now() - flowBody.at > 2000) flowBody = { at: Date.now(), ...pack({ asOf: Date.now(), feed: up.status().feed, ...flow.toJSON() }) };
+      return send(req, res, 200, flowBody);
     case '/api/margin': {
       if (req.method !== 'POST') return send(req, res, 405, { error: 'POST only' });
       const b = await readJson(req), legs = (Array.isArray(b.legs) ? b.legs : []).filter((l) => /^NSE_FO\|/.test(l.key || '') && +l.qty > 0).slice(0, 12);
@@ -542,15 +593,32 @@ async function upstoxRoute(req, res, url) {
   res.writeHead(404); res.end();
 }
 
+// The app's files are read and gzipped once (again when one changes on disk) and carry an ETag, so a browser that
+// has them asks only whether they changed and gets an empty 304 answer.
+const files = new Map();
+async function staticFile(file) {
+  const st = await fs.stat(file);
+  if (!st.isFile()) throw new Error('not a file');
+  let f = files.get(file);
+  if (!f || f.mtimeMs !== st.mtimeMs || f.size !== st.size) {
+    const raw = await fs.readFile(file), type = MIME[path.extname(file)] || 'application/octet-stream';
+    const gz = /^(text\/|application\/json|image\/svg)/.test(type) && raw.length > 1024 ? zlib.gzipSync(raw, { level: 9 }) : null;
+    f = { mtimeMs: st.mtimeMs, size: st.size, etag: `W/"${st.size.toString(36)}-${Math.round(st.mtimeMs).toString(36)}"`, type, raw, gz };
+    files.set(file, f);
+  }
+  return f;
+}
 async function serveStatic(req, res, url) {
   const rel = decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname);
   const file = path.normalize(path.join(PUB, rel));
   if (!file.startsWith(PUB + path.sep)) { res.writeHead(403); return res.end(); }
-  try {
-    const data = await fs.readFile(file);
-    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
-    res.end(data);
-  } catch { res.writeHead(404, { 'Content-Type': 'text/plain' }); res.end('Not found'); }
+  let f;
+  try { f = await staticFile(file); } catch { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('Not found'); }
+  const head = { 'Content-Type': f.type, 'Cache-Control': 'no-cache', ETag: f.etag, Vary: 'Accept-Encoding' };
+  if (req.headers['if-none-match'] === f.etag) { res.writeHead(304, head); return res.end(); }
+  const out = f.gz && wantsGzip(req) ? f.gz : f.raw;
+  res.writeHead(200, { ...head, 'Content-Length': out.length, ...(out === f.gz ? { 'Content-Encoding': 'gzip' } : {}) });
+  res.end(out);
 }
 
 const server = http.createServer(async (req, res) => {
@@ -567,6 +635,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 export function start() {
+  loadCache();
   server.listen(PORT, HOST, () => {
     console.log(`Market Radar on http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}  (${STOCKS.length} stocks, ${universe.indices.length} indices)`);
     if (up.ready) console.log(`Upstox: logged in${up.user ? ' as ' + up.user : ''}, real-time data on.`);
@@ -582,6 +651,8 @@ export function start() {
     if (env.NSE_PARTICIPANT_URL !== 'off') participants.start();
     if (env.NEWS !== 'off') setTimeout(() => news.start(), 15000).unref(); // after the first price fetch, so movers and names are known
     setInterval(() => risk.check(), 10000).unref();
+    setInterval(saveCache, 5 * 60000).unref();
+    for (const sig of ['SIGINT', 'SIGTERM']) process.once(sig, () => { saveCacheNow(); process.exit(0); });
   }
   return server;
 }
