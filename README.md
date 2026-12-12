@@ -73,6 +73,12 @@ Notes:
 - If you open the app from another device (`HOST=0.0.0.0`), log in from the server computer, or set `UPSTOX_REDIRECT_URI` to the address you use (for example `http://192.168.1.20:8080/upstox/callback`) and add that exact URL to your Upstox app.
 - Symbols that Upstox does not recognise are listed in the page's banner. Stock names are matched to Upstox instrument keys using Upstox's daily NSE instruments file.
 
+### Open the demo from a link
+
+The repository publishes `public/` to GitHub Pages on every push to `main` (`.github/workflows/pages.yml`), so the app opens in any browser at **https://sathwikdunaboina.github.io/market-radar/**. Turn it on once: on GitHub, open the repository's **Settings > Pages**, set **Build and deployment > Source** to **GitHub Actions**, then re-run the latest "Publish the demo to GitHub Pages" run from the **Actions** tab (or push any change).
+
+That page has no server behind it, so every screen runs on **simulated data**. Real prices, option chains, Upstox, news and alerts need `node server.js` running. The server has no login of its own, so do not put it on the open internet as it is: anyone with the address could see your Upstox positions and journal.
+
 ### Open it on your phone
 
 Run the server on a computer on the same Wi-Fi, listening on all interfaces:
