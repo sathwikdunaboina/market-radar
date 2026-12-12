@@ -178,6 +178,11 @@ const st = { chain: null, err: '', atm: null, spot: NaN, lot: 1, days: 0, iv: 0,
 let payChart, stMark;
 const legs = () => (D.stLegsSym === D.stSym && Array.isArray(D.stLegs) ? D.stLegs : []);
 const setLegs = (list, tmpl = '') => { D.stLegs = list; D.stLegsSym = D.stSym; D.stTmpl = tmpl; save(); };
+// Put ready-built legs (from Book picks) in the strategy builder; it shows them when #strategy opens.
+export function loadStrategy(sym, expiry, list) {
+  D.stSym = sym; D.stExp = expiry || ''; st.chain = null; st.days = 0;
+  setLegs(list.map((l) => ({ ...l, ltp: l.price })));
+}
 const gcd = (a, b) => (b ? gcd(b, a % b) : a);
 function buildStrategyView() {
   const groups = [...new Set(A.STRATEGIES.map((s) => s.view))];

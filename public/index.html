@@ -20,6 +20,7 @@
 <link rel="modulepreload" href="js/desk.js">
 <link rel="modulepreload" href="js/news.js">
 <link rel="modulepreload" href="js/star.js">
+<link rel="modulepreload" href="js/books.js">
 <script>try { if (localStorage.getItem('mr-theme') === 'light') document.documentElement.dataset.theme = 'light'; } catch (e) { /* storage unavailable */ }</script>
 </head>
 <body>
@@ -28,6 +29,7 @@
   <nav class="tabs" id="tabs" aria-label="Views">
     <a href="#home" data-v="home"><svg class="ti" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7.5" height="7.5" rx="2"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="2"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="2"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="2"/></svg>Dashboard</a>
     <a href="#star" data-v="star"><svg class="ti" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.2l2.7 5.5 6 .9-4.35 4.25 1.03 6L12 17.02 6.62 19.85l1.03-6L3.3 9.6l6-.9z" stroke-linejoin="round"/></svg>Star pick</a>
+    <a href="#books" data-v="books"><svg class="ti" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4H11v15H5.5A1.5 1.5 0 0 0 4 20.5zM20 5.5A1.5 1.5 0 0 0 18.5 4H13v15h5.5a1.5 1.5 0 0 1 1.5 1.5z" stroke-linejoin="round"/></svg>Book picks</a>
     <a href="#sectors" data-v="sectors"><svg class="ti" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2.5"/><path d="M3 13h9M12 3v18M12 9h9"/></svg>Sectors</a>
     <a href="#picks" data-v="picks"><svg class="ti" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/></svg>Index picks</a>
     <a href="#stocks" data-v="stocks"><svg class="ti" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3v4M7 17v4M17 6v3M17 15v4"/><rect x="4.5" y="7" width="5" height="10" rx="1.2"/><rect x="14.5" y="9" width="5" height="6" rx="1.2"/></svg>Stock picks</a>
@@ -86,6 +88,52 @@
     </div>
   </section>
 
+  <section class="view" id="v-books" hidden>
+    <div class="head">
+      <div>
+        <h1 id="bk-title">Book picks</h1>
+        <p class="sub">F&amp;O trade plans built from the rules in well-known trading books, each labelled with its book: Murphy's trend pullback, the volume breakout from Schwager and Murphy, a quiet-range squeeze from Natenberg and McMillan, and Dalton's value area 80% rule. Each comes with an option structure that fits current option prices, an expiry with enough time, and a size for your capital.</p>
+      </div>
+      <div class="figs" id="bk-figs"></div>
+    </div>
+    <p class="star-warn" role="note"><b>Rules from books, not a sure profit.</b> Taken mechanically on every F&amp;O stock, the directional setups lost slightly after costs in the backtest below. What the books really teach is the part this screen does for you: a stop before entry, a structure that suits option prices, time left on the expiry, and a size you can afford to lose. Most of these trades will lose; size each one so that is fine.</p>
+    <form class="bk-bar" onsubmit="return false" aria-label="Your account">
+      <label>Capital ₹ <input id="bk-cap" type="number" min="10000" step="10000" inputmode="numeric"></label>
+      <label>Risk per trade % <input id="bk-risk" type="number" min="0.1" max="10" step="0.1" inputmode="decimal"></label>
+      <label>Picks shown <input id="bk-max" type="number" min="1" max="6" step="1" inputmode="numeric"></label>
+      <span class="note">Lots are sized so the loss if the stock hits its stop stays within your risk per trade. Saved in this browser only.</span>
+    </form>
+    <div class="picks" id="bk-cards"><div class="pk skel-card"></div><div class="pk skel-card"></div><div class="pk skel-card"></div></div>
+    <div class="panel">
+      <div class="ph"><h2>Other setups</h2><span class="note" id="bk-miss-n"></span></div>
+      <div class="star-misses" id="bk-miss"></div>
+    </div>
+    <div class="panel" id="bk-bt" hidden>
+      <div class="ph"><h2>How the book rules did</h2><span class="note" id="bk-bt-n"></span></div>
+      <div class="figs" id="bk-bt-figs"></div>
+      <p class="bt-say" id="bk-bt-say"></p>
+      <p class="note bt-cap">Net result per trade after 0.1% costs, in R (1 R is the distance from entry to the stop), on the stock itself</p>
+      <div class="jr-groups bt-rows" id="bk-bt-rows"></div>
+      <p class="note fine">Daily setups were read on completed bars and entered at the next open (skipped when the open was more than half an ATR away), with the stop checked before the target inside each bar. The 80% rule used 5-minute bars, entered at the next bar's open and closed by 15:15. Option prices for these dates are not freely available, so the results are for the stock, not the option trade. Rerun with: node backtest.js --books --save</p>
+    </div>
+    <details class="panel pk-how">
+      <summary>The rules, and which book each comes from</summary>
+      <ul>
+        <li><b>Trend pullback</b> (John Murphy, <i>Technical Analysis of the Financial Markets</i>): trade with the trend after a dip. The 20-day EMA is above a rising 50-day EMA (below a falling one for shorts), price touched the 20-day EMA in the last three sessions and closed back the trend's way, not more than one ATR from it. Stop beyond the dip, target twice the risk.</li>
+        <li><b>Volume breakout</b> (Jack Schwager, <i>Market Wizards</i>; Murphy): a close beyond the 20-day high or low on at least 1.5 times the usual volume, closing in the matching half of its bar. Stop about half an ATR back inside the old range, target twice the risk.</li>
+        <li><b>Quiet range squeeze</b> (Sheldon Natenberg, <i>Option Volatility and Pricing</i>; Lawrence McMillan, <i>Options as a Strategic Investment</i>): a 20-day range less than 4.5 daily ATRs wide, price near its middle and a flat 20-day EMA. Quiet spells tend to end in a move, so buy a straddle when options are not already rich; when they are, there is no trade.</li>
+        <li><b>Value area 80% rule</b> (James Dalton, <i>Mind Over Markets</i>): the stock opens outside yesterday's value area (where 70% of its volume traded) and then closes two half-hours in a row back inside it. Trade towards the far edge of value, stop at the day's extreme, out by 15:15. Only entries by 13:15.</li>
+      </ul>
+      <p>Then the option trade, from the options books:</p>
+      <ul>
+        <li><b>Structure</b> (Natenberg; Euan Sinclair, <i>Positional Option Trading</i>; McMillan): compare the at-the-money IV with the stock's 20-day historical volatility, and with its IV rank once enough IV history is recorded here. Cheap options (IV under 0.9× HV): buy the call or put. Rich (over 1.25×): sell a credit spread with the short strike beyond the stop. In between: a debit spread that sells at the target.</li>
+        <li><b>Expiry</b> (Dan Passarelli, <i>Trading Options Greeks</i>): time decay speeds up near expiry, so bought options get the first expiry with at least 21 days left, sold spreads at least 7 days, and the 80% rule (a trade for one day) at least 2.</li>
+        <li><b>Size</b> (Mark Douglas, <i>Trading in the Zone</i>; Zerodha Varsity): decide the loss before the trade. The loss per lot is the option trade's value with the stock at its stop (at the end of the holding period for a swing, the same day for the 80% rule; for a straddle, the stock not moving), priced at today's IV. Lots are the most whose loss stays within your risk per trade (1% of capital by default), whose premium or margin fits your capital, and whose full loss, if the stock gaps straight through the stop, is no more than ten times that risk. Each pick shows both figures.</li>
+        <li><b>Checks</b> shown on each pick: Nifty 50's daily trend, today's futures build-up (a pick is dropped when it is against the trade) and whether option prices are known. The book score ranks picks by how fully each matches its rule, less what that rule lost per trade in the backtest (a value-area long loses 23 points, a pullback short gains 1); it is not a forecast.</li>
+      </ul>
+      <p>Daily setups come from completed daily bars: during the session they are yesterday's, for today's open; after the close they are today's, for the next session. A setup showing on today's unfinished bar is listed under Other setups until the close. Book titles and authors are named as sources of the ideas; the rules here are our own paraphrase, and the books are well worth reading in full. SEBI's study found that 9 in 10 individual F&amp;O traders lost money in FY22 to FY24.</p>
+    </details>
+  </section>
   <section class="view" id="v-sectors">
     <div class="head">
       <div>

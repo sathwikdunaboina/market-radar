@@ -12,5 +12,6 @@ node_modules/
 *.tmp
 backtest-*.json
 !public/backtest-stocks.json
+!public/backtest-books.json
 .news.json
 .market-cache.json

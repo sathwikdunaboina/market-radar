@@ -1206,3 +1206,213 @@ export function starScore(q, x, conf) {
   const live = conf && conf.known ? conf.agree / conf.known : 0.5;
   return Math.round(0.5 * q.score + 15 * f(d * x.niftyScore, 60) + 10 * f(d * x.niftyBreadth, 0.6) + 10 * f(d * x.sectorAvg, 1.5) + 5 * f(x.rvol, 3) + 10 * live);
 }
+
+// ---------- Book picks: setups taken from well-known trading books ----------
+// Each setup is a plain rule built on an idea a book teaches (the idea, not the book's text), run on the same candles
+// as the rest of the app, so the live screen and its backtest (node backtest.js --books) share this code.
+//   pullback  Murphy, Technical Analysis of the Financial Markets: trade with the trend. In an uptrend (price and the
+//             20-day EMA above a rising 50-day EMA) buy a dip to the 20-day EMA once it turns back up; mirror in a
+//             downtrend.
+//   breakout  Murphy; Schwager, Market Wizards: a close beyond the 20-day high or low, on volume at least 1.5 times
+//             the 20-day average, in the half of the day's range the break points to.
+//   range     Natenberg, Option Volatility and Pricing; McMillan, Options as a Strategic Investment: volatility
+//             returns to its average, so a quiet, flat 20-day range tends to end in a bigger move. Traded by buying a
+//             straddle, and only when options are not already priced for that move. (Selling options in a quiet
+//             range is the trade it rules out: in the backtest such stocks left their usual range more often.)
+//   value80   Dalton, Mind Over Markets: an open outside the previous session's value area that is accepted back
+//             inside for two straight half-hours tends to cross to the other side of it (the "80% rule").
+// Stops, targets and sizing follow the risk chapters of Zerodha Varsity and Douglas, Trading in the Zone: the stop
+// is set before entry, the target is twice the risk, and a full loss is a fixed share of capital.
+// The option structure follows McMillan and Natenberg (buy options when they are cheap against the stock's own
+// volatility, sell them when they are rich, spread them in between; a squeeze is a bet on volatility itself) and the expiry Passarelli, Trading Options
+// Greeks (buyers stay clear of the last three weeks, when time decay is fastest).
+//   look: bars for the 20-day high, low, range and average volume   volX: breakout volume against that average
+//   touch: how near the 20-day EMA a dip must reach, in ATRs        stretch: how far past it the close may be, in ATRs
+//   slope: bars over which the 50-day EMA must rise (or fall)       minRisk / maxRisk: the stop's distance, in ATRs
+//   targetR: target in risks                                         hold: sessions a swing trade is held at most
+//   rangeAtr: the widest 20-day range that counts as quiet, in ATRs  rangeMid: share of the range around its middle
+//   flat: how far the 20-day EMA may drift over `slope` bars, in ATRs, for a range
+//   chase: how far price may be from the signal close at entry, in ATRs (further: the trade is missed)
+//   vaPeriods: half-hours price must close back inside value        vaEntryTo: last IST minute for a value80 entry
+//   minRR: the least reward to risk for a value80 trade
+//   rich / cheap: IV against 20-day historical volatility for "rich" or "cheap" options; rankRich / rankCheap: the
+//   same from the IV rank when enough IV history is kept
+//   buyDays / sellDays / dayDays: least calendar days to expiry when buying, selling, or trading within the day
+export const BOOK_RULES = {
+  look: 20, volX: 1.5, touch: 0.25, stretch: 1, slope: 10, minRisk: 1, maxRisk: 3, targetR: 2, hold: 10,
+  rangeAtr: 4.5, rangeMid: 0.6, flat: 0.5, chase: 0.5, vaPeriods: 2, vaEntryTo: 13 * 60 + 15, minRR: 1,
+  rich: 1.25, cheap: 0.9, rankRich: 70, rankCheap: 25, buyDays: 21, sellDays: 7, dayDays: 2,
+};
+export const BOOK_SETUPS = {
+  pullback: { name: 'Trend pullback', book: 'Technical Analysis of the Financial Markets', author: 'John Murphy', kind: 'swing' },
+  breakout: { name: 'Volume breakout', book: 'Market Wizards; Technical Analysis of the Financial Markets', author: 'Jack Schwager; John Murphy', kind: 'swing' },
+  range: { name: 'Quiet range squeeze', book: 'Option Volatility and Pricing; Options as a Strategic Investment', author: 'Sheldon Natenberg; Lawrence McMillan', kind: 'swing' },
+  value80: { name: 'Value area 80% rule', book: 'Mind Over Markets', author: 'James Dalton', kind: 'intraday' },
+};
+// The trend of an index or stock from its daily candles: 1 up (close and 20-day EMA above the 50-day), −1 down, 0 neither.
+export function dailyTrend(c) {
+  const n = c ? c.length : 0;
+  if (n < 50) return 0;
+  const cl = c.map((x) => x[C]), e20 = ema(cl, 20)[n - 1], e50 = ema(cl, 50)[n - 1], x = cl[n - 1];
+  return x > e50 && e20 > e50 ? 1 : x < e50 && e20 < e50 ? -1 : 0;
+}
+// The daily setups on the last bar of c (daily candles, oldest first, the last one complete). Each:
+// {id, dir (1, −1, or 0 for a range), entry (that close), stop, target, risk, atr, strength (0..1), why}; a range has
+// lo and hi in place of stop and target.
+export function bookDaily(c, r = BOOK_RULES) {
+  const n = c ? c.length : 0, out = [];
+  if (n < 50 + r.slope) return out;
+  const cl = c.map((x) => x[C]), e20 = ema(cl, 20), e50 = ema(cl, 50), a14 = atr(c, 14);
+  const i = n - 1, x = c[i], a = a14[i];
+  if (!(a > 0) || !Number.isFinite(e50[i - r.slope]) || !Number.isFinite(e20[i - r.slope])) return out;
+  const levels = (dir, stopAt) => {
+    const risk = Math.min(r.maxRisk * a, Math.max(r.minRisk * a, dir * (x[C] - stopAt)));
+    return { entry: x[C], stop: x[C] - dir * risk, target: x[C] + dir * r.targetR * risk, risk, atr: a };
+  };
+  for (const dir of [1, -1]) {
+    // pullback
+    if (dir * (e20[i] - e50[i]) > 0 && dir * (x[C] - e50[i]) > 0 && dir * (e50[i] - e50[i - r.slope]) > 0) {
+      let touched = false, ext = dir > 0 ? Infinity : -Infinity;
+      for (let j = i - 2; j <= i; j++) {
+        if (dir > 0 ? c[j][L] <= e20[j] + r.touch * a14[j] : c[j][H] >= e20[j] - r.touch * a14[j]) touched = true;
+        ext = dir > 0 ? Math.min(ext, c[j][L]) : Math.max(ext, c[j][H]);
+      }
+      if (touched && dir * (x[C] - c[i - 1][C]) > 0 && dir * (x[C] - x[O]) > 0 && dir * (x[C] - e20[i]) > 0 && Math.abs(x[C] - e20[i]) <= r.stretch * a) {
+        out.push({ id: 'pullback', dir, ...levels(dir, ext - dir * 0.5 * a), strength: clamp(Math.abs(e20[i] - e50[i]) / (2 * a), 0, 1),
+          why: `${dir > 0 ? 'Up' : 'Down'}trend: 20-day EMA ${fmt(e20[i])} ${dir > 0 ? 'above' : 'below'} the 50-day ${fmt(e50[i])}; dipped to the 20-day and closed back ${dir > 0 ? 'up' : 'down'}` });
+      }
+    }
+  }
+  // breakout
+  let hi = -Infinity, lo = Infinity, vol = 0;
+  for (let j = i - r.look; j < i; j++) { hi = Math.max(hi, c[j][H]); lo = Math.min(lo, c[j][L]); vol += c[j][V]; }
+  const avgVol = vol / r.look, volX = avgVol > 0 ? x[V] / avgVol : NaN, pos = x[H] > x[L] ? (x[C] - x[L]) / (x[H] - x[L]) : 0.5;
+  for (const dir of [1, -1]) {
+    const level = dir > 0 ? hi : lo;
+    if (dir * (x[C] - level) > 0 && volX >= r.volX && (dir > 0 ? pos >= 0.5 : pos <= 0.5)) {
+      out.push({ id: 'breakout', dir, ...levels(dir, level - dir * 0.5 * a), strength: clamp((volX - 1) / 2, 0, 1), level, volX,
+        why: `Closed ${dir > 0 ? 'above the 20-day high' : 'below the 20-day low'} of ${fmt(level)} on ${volX.toFixed(1)}× its usual volume` });
+    }
+  }
+  // range
+  let rh = -Infinity, rl = Infinity;
+  for (let j = i - r.look + 1; j <= i; j++) { rh = Math.max(rh, c[j][H]); rl = Math.min(rl, c[j][L]); }
+  const width = rh - rl, mid = (rh + rl) / 2;
+  if (width <= r.rangeAtr * a && Math.abs(x[C] - mid) <= (r.rangeMid * width) / 2 && Math.abs(e20[i] - e20[i - r.slope]) <= r.flat * a) {
+    out.push({ id: 'range', dir: 0, entry: x[C], lo: rl, hi: rh, risk: NaN, atr: a, strength: clamp(1.3 - width / (r.rangeAtr * a), 0, 1),
+      why: `20-day range ${fmt(rl)} to ${fmt(rh)}, only ${(width / a).toFixed(1)} times the daily ATR, with a flat 20-day EMA` });
+  }
+  return out;
+}
+// Dalton's 80% rule on 5-minute bars: prev, the previous session's bars; today, today's complete bars so far.
+// Half-hours run from 09:15. Returns the first entry today, or null:
+// {id: 'value80', dir, entry, at (time of entry), stop (the day's extreme outside value so far), target (the far
+// edge of value), risk, rr, vaLo, vaHi, poc, opened: 'above' | 'below', strength}.
+export function valueArea80(prev, today, r = BOOK_RULES) {
+  if (!prev || !today || prev.length < 12 || today.length < 6 * r.vaPeriods) return null;
+  const vp = volumeProfile(prev);
+  if (!vp) return null;
+  const open = today[0][O], above = open > vp.vaHi, below = open < vp.vaLo;
+  if (!above && !below) return null;
+  const halves = [];
+  for (const x of today) {
+    const m = istParts(x[T]).min;
+    if (m < SESSION_OPEN || m >= SESSION_CLOSE) continue;
+    const k = Math.floor((m - SESSION_OPEN) / 30);
+    (halves[k] ||= []).push(x);
+  }
+  let run = 0, ext = above ? -Infinity : Infinity;
+  for (let k = 0; k < halves.length; k++) {
+    const h = halves[k];
+    if (!h || h.length < 6) break; // a gap, or the half-hour still forming
+    for (const x of h) ext = above ? Math.max(ext, x[H]) : Math.min(ext, x[L]);
+    const close = h[h.length - 1][C], endMin = SESSION_OPEN + (k + 1) * 30;
+    run = close >= vp.vaLo && close <= vp.vaHi ? run + 1 : 0;
+    if (run < r.vaPeriods) continue;
+    if (endMin > r.vaEntryTo) return null;
+    const dir = above ? -1 : 1, target = above ? vp.vaLo : vp.vaHi, risk = Math.abs(ext - close), reward = Math.abs(target - close), rr = risk > 0 ? reward / risk : NaN;
+    if (!(rr >= r.minRR)) return null;
+    return { id: 'value80', dir, entry: close, at: h[h.length - 1][T] + 300000, stop: ext, target, risk, rr, vaLo: vp.vaLo, vaHi: vp.vaHi, poc: vp.poc, opened: above ? 'above' : 'below', strength: clamp(rr / 3, 0, 1),
+      why: `Opened ${above ? 'above' : 'below'} yesterday's value area (${fmt(vp.vaLo)} to ${fmt(vp.vaHi)}) and closed back inside it for ${r.vaPeriods} half-hours` };
+  }
+  return null;
+}
+// Options rich or cheap: IV against the stock's 20-day historical volatility, and the IV rank when one is known.
+export function volRegime(iv, hv, rank = null, r = BOOK_RULES) {
+  if (!(iv > 0) || !(hv > 0)) return { key: 'unknown', ratio: NaN, rank: null };
+  const ratio = iv / hv, rk = Number.isFinite(rank) ? rank : null;
+  const key = ratio >= r.rich || (rk != null && rk >= r.rankRich && ratio >= 1.05) ? 'rich'
+    : ratio <= r.cheap || (rk != null && rk <= r.rankCheap && ratio <= 1.1) ? 'cheap' : 'fair';
+  return { key, ratio, rank: rk };
+}
+// The option structure for a setup: an id from STRATEGIES, or null for no trade (a squeeze when options are rich:
+// the move is already in the price). Within the day only the move matters, so value80 buys the at-the-money option.
+export const CREDIT = ['bull-put', 'bear-call', 'iron-condor'];
+export function bookStructure(setup, vol) {
+  const k = vol ? vol.key : 'unknown';
+  if (setup.id === 'value80') return setup.dir > 0 ? 'long-call' : 'long-put';
+  if (!setup.dir) return k === 'rich' ? null : 'long-straddle';
+  const bull = setup.dir > 0;
+  if (k === 'cheap') return bull ? 'long-call' : 'long-put';
+  if (k === 'rich') return bull ? 'bull-put' : 'bear-call';
+  return bull ? 'bull-call' : 'bear-put';
+}
+// The expiry to trade: the nearest with at least buyDays (buying), sellDays (selling) or dayDays (within the day) left.
+export function bookExpiry(expiries, structure, setup, now = Date.now(), r = BOOK_RULES) {
+  const need = setup.id === 'value80' ? r.dayDays : CREDIT.includes(structure) ? r.sellDays : r.buyDays;
+  const list = [...new Set(expiries || [])].filter((e) => expiryTime(e) > now).sort();
+  return list.find((e) => (expiryTime(e) - now) / 86400000 >= need) || list[list.length - 1] || null;
+}
+// The legs of a book structure on a chain (one lot each). Spreads put their sold strike where the setup says the move
+// should stop: a debit spread sells at the target, a credit spread at the stop; an iron condor sells just outside one
+// expected move (from the chain's IV) each way. Wings sit a straddle-sized step further out. A straddle buys the
+// at-the-money call and put.
+export function bookLegs(structure, ch, setup, { lot = 1, now = Date.now() } = {}) {
+  const rows = sortedRows(ch), a = atmStats(ch, now);
+  if (!a || rows.length < 3) return [];
+  const ks = rows.map((x) => x.k), spot = a.spot, atmI = atmIndex(rows, spot);
+  const gap = (ks[ks.length - 1] - ks[0]) / (ks.length - 1);
+  const w = Math.max(1, Math.min(10, Math.round((Number.isFinite(a.straddle) ? a.straddle : spot * 0.04) / gap / 1.5)));
+  const at = (i) => ks[Math.max(0, Math.min(ks.length - 1, i))];
+  const above = (p) => { const i = ks.findIndex((k) => k >= p); return i < 0 ? ks.length - 1 : i; };
+  const below = (p) => { for (let i = ks.length - 1; i >= 0; i--) if (ks[i] <= p) return i; return 0; };
+  const leg = (i, type, side) => chainLeg(ch, at(i), type, side, { lots: 1, lot, now });
+  let legs;
+  switch (structure) {
+    case 'long-call': legs = [leg(atmI, 'CE', 1)]; break;
+    case 'long-put': legs = [leg(atmI, 'PE', 1)]; break;
+    case 'long-straddle': legs = [leg(atmI, 'CE', 1), leg(atmI, 'PE', 1)]; break;
+    case 'bull-call': legs = [leg(atmI, 'CE', 1), leg(Math.max(above(setup.target), atmI + 1), 'CE', -1)]; break;
+    case 'bear-put': legs = [leg(atmI, 'PE', 1), leg(Math.min(below(setup.target), atmI - 1), 'PE', -1)]; break;
+    case 'bull-put': { const s = Math.min(below(setup.stop), atmI - 1); legs = [leg(s, 'PE', -1), leg(s - w, 'PE', 1)]; break; }
+    case 'bear-call': { const s = Math.max(above(setup.stop), atmI + 1); legs = [leg(s, 'CE', -1), leg(s + w, 'CE', 1)]; break; }
+    case 'iron-condor': {
+      const em = expectedMove(spot, a.iv > 0 ? a.iv : 30, a.days), sc = Math.max(above(spot + em), atmI + 1), sp = Math.min(below(spot - em), atmI - 1);
+      legs = [leg(sc, 'CE', -1), leg(sc + w, 'CE', 1), leg(sp, 'PE', -1), leg(sp - w, 'PE', 1)];
+      break;
+    }
+    default: return [];
+  }
+  if (legs.some((l) => !l)) return [];
+  if (new Set(legs.map((l) => l.type + l.k)).size < legs.length) return []; // the chain is too short for the wings
+  return legs;
+}
+// How the market around a trade fits it: 1 with it, 0 neutral, −1 against. A range wants a flat Nifty.
+export const marketFit = (dir, trend) => (dir ? (trend === dir ? 1 : trend === 0 ? 0 : -1) : trend === 0 ? 1 : 0);
+// Ranks book picks, out of 100: the setup's own strength, the market, futures OI, reward to risk and whether the
+// option prices are known. x: {strength, market (1, 0, −1), oi (1, 0 unknown, −1), rr, volKnown}.
+export function bookScore(x) {
+  return Math.round(40 * clamp(x.strength || 0, 0, 1) + (x.market > 0 ? 20 : x.market === 0 ? 10 : 0) + (x.oi > 0 ? 15 : x.oi === 0 ? 7 : 0)
+    + 15 * Math.min(1, (Number.isFinite(x.rr) ? x.rr : 0) / 3) + (x.volKnown ? 10 : 5));
+}
+// The loss per lot (legs of one lot each) when a book trade is closed by its rule: the stock at the stop, the same day
+// for the 80% rule and on the worst day of the holding period for a swing (late for a bought option, which loses time
+// value; early for a sold spread, which gains it); for a straddle, the stock not moving for the whole holding period.
+// Never more than the structure's full loss (maxLoss, negative). A gap through the stop can lose more, up to that.
+export function bookRisk(legs, setup, { now = Date.now(), maxLoss = -Infinity, sessions = 15, r = BOOK_RULES } = {}) {
+  if (!legs || !legs.length) return NaN;
+  const days = setup.id === 'value80' ? 0 : ((setup.dir ? r.hold : sessions) * 7) / 5, end = expiryTime(firstExpiry(legs));
+  const S = setup.dir ? setup.stop : setup.entry, at = setup.dir ? [0, 0.25, 0.5, 0.75, 1] : [1];
+  const worst = Math.min(...at.map((f) => strategyPnl(legs, S, Math.min(now + f * days * 86400000, end))));
+  return Math.min(-maxLoss, Math.max(0, -worst));
+}

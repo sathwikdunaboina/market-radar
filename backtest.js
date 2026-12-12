@@ -7,6 +7,8 @@
 //   node backtest.js --stocks                 the Stock picks screen instead, on every F&O stock (--save writes
 //                                             public/backtest-stocks.json, which the Stock picks and Star pick
 //                                             screens show)
+//   node backtest.js --books                  the Book picks setups on two years of daily and 60 days of 5-minute
+//                                             stock candles (--save writes public/backtest-books.json)
 // See lib/backtest.js for what is replayed exactly and what is approximated.
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { yahooChart, mapLimit } from './lib/providers.js';
@@ -15,6 +17,11 @@ import { istDateKey, istParts, marketStatus, PICK_RULES, STOCK_RULES, STOCK_PICK
 
 const argv = process.argv.slice(2), arg = (name, dflt) => { const i = argv.indexOf('--' + name); return i >= 0 ? argv[i + 1] : dflt; };
 const universe = JSON.parse(readFileSync(process.env.UNIVERSE_FILE || new URL('./public/universe.json', import.meta.url)));
+if (process.argv.includes('--books')) { // the Book picks setups: see lib/backtest-books.js
+  const { cli } = await import('./lib/backtest-books.js');
+  await cli(process.argv.slice(2), universe, { yahooChart, mapLimit, writeFileSync, readFileSync, existsSync, saveTo: new URL('./public/backtest-books.json', import.meta.url) });
+  process.exit(0);
+}
 const now = Date.now(), DAY = 86400000, STOCKS = argv.includes('--stocks');
 // Stocks: the most the data allows, and complete sessions only (a session still running would end its trades early).
 const fromKey = arg('from', istDateKey(now - +arg('days', STOCKS ? 49 : 30) * DAY));

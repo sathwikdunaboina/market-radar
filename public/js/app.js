@@ -5,16 +5,18 @@ import { simMinute } from './demo.js';
 import { initDesk, VIEW_GROUP, DESK_VIEWS, markSubnav } from './desk.js';
 import { initNews } from './news.js';
 import { initStar } from './star.js';
+import { initBooks } from './books.js';
 
 import { $, $$, esc, fT, fTS, fD, fDT, cls, P, F, inr, fig, fExp, qty, srcName, srcTag } from './ui.js';
 const crore = (x) => (x >= 1e7 ? '₹' + A.nf(0, x >= 1e9 ? 0 : 1).format(x / 1e7) + ' Cr' : '₹' + (x / 1e5).toFixed(1) + ' L');
 // Broad lists (Nifty 50, F&O, ...) overlap the industry sectors; a stock's home sector is its first industry one.
 const isBroad = A.isBroadSector;
 const fnoList = () => new Set((U.sectors.find((s) => s.fno) || { stocks: [] }).stocks);
-const VIEWS = ['home', 'star', 'sectors', 'picks', 'stocks', 'news', 'flow', 'sentiment', 'swing', 'chain', ...DESK_VIEWS];
+const VIEWS = ['home', 'star', 'books', 'sectors', 'picks', 'stocks', 'news', 'flow', 'sentiment', 'swing', 'chain', ...DESK_VIEWS];
 let desk; // the F&O desk screens (desk.js)
 let news; // the News screen (news.js)
 let star; // the Star pick screen (star.js)
+let books; // the Book picks screen (books.js)
 
 function heat(p) {
   const t = Math.max(-1, Math.min(1, p / 3)), k = Math.abs(t) ** 0.75;
@@ -52,6 +54,7 @@ async function boot() {
   desk = initDesk({ S, U, showChain, openModal, toast, pushAlert, fnoList });
   news = initNews({ S, U, openModal });
   star = initStar({ S, U, primary, news, refreshPicks, refreshStockPicks, refreshFlow, pickCards, emptyPicks, showChain, openModal, simulated });
+  books = initBooks({ S, fnoList, refreshFlow, showChain, openModal, simulated });
   window.addEventListener('hashchange', route);
   route();
   refreshIntra();
@@ -253,6 +256,7 @@ function refreshView(fromTick = false) {
   if (DESK_VIEWS.includes(S.view)) return desk.refresh(S.view, fromTick);
   if (S.view === 'home') return refreshHome();
   if (S.view === 'star') { star.render(); return star.refresh(); }
+  if (S.view === 'books') { books.render(); return books.refresh(); }
   if (S.view === 'picks') return refreshPicks();
   if (S.view === 'stocks') { showStockBacktest(); return refreshStockPicks(); }
   if (S.view === 'news') { news.render(); return news.refresh(); }
@@ -281,6 +285,7 @@ const refreshMarket = once('market', async () => {
   if (S.view === 'flow' && S.flowRaw) { buildFlow(); renderFlow(); }
   if (S.view === 'news') news.render();
   if (S.view === 'star') star.update();
+  if (S.view === 'books') books.update();
   if (S.view === 'home') renderHome();
 });
 
@@ -999,6 +1004,7 @@ const refreshFlow = once('flow', async () => {
   buildFlow();
   if (S.view === 'flow') renderFlow();
   if (S.view === 'star') star.update();
+  if (S.view === 'books') books.update();
   // While the server is still fetching candles for every stock, check back sooner than the usual minute.
   if (S.flowRaw.source !== 'demo' && S.flowRaw.covered < S.flowRaw.total) setTimeout(() => { if (S.view === 'flow') refreshFlow(); }, 5000);
 });
