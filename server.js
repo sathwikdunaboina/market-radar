@@ -15,12 +15,17 @@ import { FlowBook } from './lib/flow.js';
 import { ChainRecorder, IvHistory, OptionSweep, FuturesBook, Participants, RiskWatch, Journal, RISK_KINDS, sessionDate } from './lib/desk.js';
 import { NewsDesk, parseFeedList, DEFAULT_FEEDS, DEFAULT_SEARCH } from './lib/news.js';
 import { istDateKey, istParts, marketStatus, resample, atmStats, atmIndex, yearsLeft } from './public/js/analytics.js';
+import { makeAuth, safeNext, loginPage, COOKIE } from './lib/auth.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUB = path.join(ROOT, 'public');
 const env = process.env;
 const PORT = +env.PORT || 8080;
 const HOST = env.HOST || '127.0.0.1';
+// PIN login (APP_PIN) for a server others can reach; TRUST_PROXY=1 behind a host's proxy (Render and the like) so the
+// visitor's address and https are read from its X-Forwarded headers.
+const auth = makeAuth({ pin: env.APP_PIN || '', secret: env.SESSION_SECRET || '' });
+const TRUST_PROXY = env.TRUST_PROXY === '1';
 const CONCURRENCY = +env.CONCURRENCY || 8;
 const OPEN_REFRESH = (+env.REFRESH_SECONDS || 60) * 1000;
 const CLOSED_REFRESH = (+env.CLOSED_REFRESH_SECONDS || 900) * 1000;
@@ -621,9 +626,55 @@ async function serveStatic(req, res, url) {
   res.end(out);
 }
 
+// ---------- PIN login ----------
+function clientIp(req) {
+  if (TRUST_PROXY) { const x = String(req.headers['x-forwarded-for'] || '').split(',').map((v) => v.trim()).filter(Boolean); if (x.length) return x[x.length - 1]; }
+  return req.socket.remoteAddress || '';
+}
+const isHttps = (req) => !!req.socket.encrypted || (TRUST_PROXY && /^https\b/.test(req.headers['x-forwarded-proto'] || ''));
+function html(res, status, body) {
+  res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer' });
+  res.end(body);
+}
+async function readForm(req) {
+  let n = 0; const parts = [];
+  for await (const c of req) { n += c.length; if (n > 4096) throw Object.assign(new Error('request too large'), { status: 413 }); parts.push(c); }
+  return new URLSearchParams(Buffer.concat(parts).toString('utf8'));
+}
+async function loginRoute(req, res, url) {
+  if (req.method === 'GET') {
+    const next = safeNext(url.searchParams.get('next'));
+    if (auth.valid(req.headers.cookie)) { res.writeHead(303, { Location: next, 'Cache-Control': 'no-store' }); return res.end(); }
+    return html(res, 200, loginPage({ next }));
+  }
+  if (req.method !== 'POST') { res.writeHead(405, { Allow: 'GET, POST' }); return res.end(); }
+  const form = await readForm(req), next = safeNext(form.get('next')), ip = clientIp(req);
+  const r = auth.attempt(ip, form.get('pin') || '');
+  if (r.ok) {
+    res.writeHead(303, { Location: next, 'Cache-Control': 'no-store', 'Set-Cookie': `${COOKIE}=${r.token}; Path=/; Max-Age=${auth.maxAge}; HttpOnly; SameSite=Lax${isHttps(req) ? '; Secure' : ''}` });
+    return res.end();
+  }
+  const mins = Math.ceil(r.wait / 60000);
+  console.warn(`[login] wrong PIN from ${ip}${r.wait ? `; no more tries for ${mins} min` : ''}`);
+  return html(res, r.wait ? 429 : 401, loginPage({ next, error: r.wait ? `Too many wrong PINs. Try again in ${mins} minute${mins === 1 ? '' : 's'}.` : `Wrong PIN. ${r.left} more ${r.left === 1 ? 'try' : 'tries'} before a 15-minute wait.` }));
+}
+// True when the request may go on to the app; otherwise answers it (health check, login, logout, or a PIN request).
+async function gate(req, res, url) {
+  if (url.pathname === '/healthz') { res.writeHead(200, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' }); res.end('ok'); return false; }
+  if (env.REQUIRE_PIN === '1' && !auth.on) { page(res, 503, 'Set a PIN first', 'This server needs a PIN (REQUIRE_PIN is on) but APP_PIN is empty. Add APP_PIN in your host\'s environment settings; the app opens once the server restarts with it.'); return false; }
+  if (!auth.on) return true;
+  if (url.pathname === '/login') { await loginRoute(req, res, url); return false; }
+  if (url.pathname === '/logout') { res.writeHead(303, { Location: '/login', 'Cache-Control': 'no-store', 'Set-Cookie': `${COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax` }); res.end(); return false; }
+  if (auth.valid(req.headers.cookie)) return true;
+  if (req.method === 'GET' && !url.pathname.startsWith('/api/') && /text\/html/.test(req.headers.accept || '')) html(res, 401, loginPage({ next: safeNext(url.pathname + url.search) }));
+  else send(req, res, 401, { error: 'Enter your PIN first: reload the page.' });
+  return false;
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   try {
+    if (!(await gate(req, res, url))) return;
     if (url.pathname.startsWith('/api/')) await api(req, res, url);
     else if (url.pathname.startsWith('/upstox/')) await upstoxRoute(req, res, url);
     else if (url.pathname === '/universe.json') send(req, res, 200, universe); // the page must see the same list as the server (UNIVERSE_FILE)
@@ -642,6 +693,8 @@ export function start() {
     else if (up.canLogin) console.log(`Upstox: open http://localhost:${PORT}/upstox/login to log in for real-time data.`);
     else console.log('Upstox: not set up, using delayed Yahoo prices. See README to connect.');
     if (!env.TELEGRAM_BOT_TOKEN) console.log('Telegram alerts off: set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID to turn them on.');
+    if (auth.on) console.log('PIN login on (APP_PIN).');
+    else if (!/^(127\.|::1$|localhost$)/.test(HOST)) console.warn(`Warning: listening on ${HOST} with no PIN. Anyone who can reach this address can see your positions and journal; set APP_PIN to require a PIN.`);
   });
   if (env.NO_FETCH !== '1') {
     // Load the F&O list before the first price fetch (waiting at most 20 s), so the first refresh covers it.

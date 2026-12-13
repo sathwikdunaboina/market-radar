@@ -4,9 +4,12 @@ import { lastSession, resample } from './analytics.js';
 
 export const state = { live: false, universe: null, health: null };
 
+// The server asks for its PIN again (the login expired or the PIN changed): reload, which shows the PIN page.
+const loginGone = (r) => { if (r.status === 401 && state.live) location.reload(); };
 async function api(path) {
   const r = await fetch(path, { cache: 'no-store' });
   if (!r.ok) {
+    loginGone(r);
     const j = await r.json().catch(() => ({}));
     throw new Error(j.error || `${path}: HTTP ${r.status}`);
   }
@@ -102,6 +105,7 @@ async function liveOr(path, demoFn) {
 }
 async function send(path, method, body) {
   const r = await fetch(path, { method, headers: { 'Content-Type': 'application/json', 'X-Market-Radar': '1' }, body: body ? JSON.stringify(body) : undefined });
+  loginGone(r);
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || `${path}: HTTP ${r.status}`);
   return j;

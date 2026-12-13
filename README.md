@@ -77,7 +77,27 @@ Notes:
 
 The repository publishes `public/` to GitHub Pages on every push to `main` (`.github/workflows/pages.yml`), so the app opens in any browser at **https://sathwikdunaboina.github.io/market-radar/**. Turn it on once: on GitHub, open the repository's **Settings > Pages**, set **Build and deployment > Source** to **GitHub Actions**, then re-run the latest "Publish the demo to GitHub Pages" run from the **Actions** tab (or push any change).
 
-That page has no server behind it, so every screen runs on **simulated data**. Real prices, option chains, Upstox, news and alerts need `node server.js` running. The server has no login of its own, so do not put it on the open internet as it is: anyone with the address could see your Upstox positions and journal.
+That page has no server behind it, so every screen runs on **simulated data**. For real prices, use the live link below or run `node server.js` yourself.
+
+### A live link with a PIN
+
+The server can ask for a PIN before showing anything: set `APP_PIN` (any length; 6 or more digits is much harder to guess than 4). A correct PIN keeps that browser logged in for 30 days. Wrong PINs are limited: after 5 from one address it waits 15 minutes, and after 20 from anywhere within an hour no new login is accepted until the hour ends (browsers already logged in carry on). Open `/logout` to log a browser out; changing `APP_PIN` logs every browser out.
+
+To host it free on [Render](https://render.com) with that PIN (`render.yaml` holds the settings):
+
+1. Sign up at render.com (a GitHub login works), then choose **New > Blueprint** and pick this repository.
+2. When asked, enter your PIN as `APP_PIN`. Leave the Upstox fields empty for now. `SESSION_SECRET` is generated for you.
+3. Wait for the first deploy, then open the address Render gives the service (something like `https://market-radar.onrender.com`) and enter the PIN.
+4. For real-time data: in your Upstox developer app, set the Redirect URL to that address followed by `/upstox/callback`. In Render, under the service's **Environment**, fill in `UPSTOX_API_KEY`, `UPSTOX_API_SECRET` and `UPSTOX_REDIRECT_URI` (the same callback address) and save; the service restarts. Then open `/upstox/login` on your address once each trading day.
+
+Things to know about the free plan:
+
+- **It sleeps** after 15 minutes with no visits; the next visit wakes it in about a minute, and the order flow then takes another minute or two to fill. While it sleeps there are no Telegram alerts or background checks. A free uptime monitor opening `/healthz` every 10 minutes keeps it awake; one service running all month fits in the free plan's 750 hours.
+- **Its disk is wiped** on every restart, sleep and deploy: the Upstox login, IV history, risk alerts and the trade journal kept on the server are lost. Export the journal to CSV if you keep one there.
+- **NSE blocks most cloud servers**, so without Upstox the option chains and NSE's F&O list may not load there; Yahoo prices still work.
+- It uses about 100 MB of memory, well within the free plan's 512 MB.
+
+The same PIN protects any other way of exposing the server, such as `HOST=0.0.0.0` on your network or a tunnel. With `REQUIRE_PIN=1` (set in `render.yaml`) the server refuses to show the app until `APP_PIN` is set, so a missing PIN never leaves it open.
 
 ### Open it on your phone
 
@@ -125,6 +145,10 @@ Hover over a headline's dot on the screen for the words a reading came from. Rul
 |---|---|---|
 | `PORT` | 8080 | Web port |
 | `HOST` | 127.0.0.1 | Use `0.0.0.0` to reach it from other devices |
+| `APP_PIN` | unset | Ask for this PIN before showing anything (see [A live link with a PIN](#a-live-link-with-a-pin)) |
+| `SESSION_SECRET` | unset | Extra secret for signing the login cookie; changing it logs every browser out |
+| `REQUIRE_PIN` | unset | `1`: refuse to show the app while `APP_PIN` is empty |
+| `TRUST_PROXY` | unset | `1` behind a host's proxy (Render and the like): read the visitor's address and https from its `X-Forwarded-*` headers |
 | `REFRESH_SECONDS` | 60 | How often the server reloads stock prices on weekdays from 09:00 to 16:00 IST |
 | `CLOSED_REFRESH_SECONDS` | 900 | The same overnight and at weekends, when prices do not change |
 | `CONCURRENCY` | 8 | Parallel requests to Yahoo |
@@ -336,6 +360,7 @@ lib/providers.js     Yahoo and NSE fetchers
 lib/upstox.js        Upstox login, candles, quotes, option chain, futures and tick stream
 lib/flow.js          Order flow book: 5-minute candles for the F&O stocks, kept current from ticks
 lib/bot.js           Alert detection and Telegram sender
+lib/auth.js          PIN login: signed cookie, wrong-PIN limits, the PIN page
 lib/backtest.js      Replays the Index picks and Stock picks rules on past candles (run with backtest.js), and
                      marks star picks
 lib/backtest-books.js  Replays the Book picks rules on daily and 5-minute candles (backtest.js --books)
@@ -360,6 +385,8 @@ public/stock-names.json  Company names for matching headlines
 public/backtest-stocks.json  The last stock backtest's summary, shown on Stock picks and Star pick
 public/backtest-books.json   The last Book picks backtest's summary, shown on Book picks
 test/                node --test suites (npm test)
+render.yaml          Free hosting on Render with a PIN
+.github/workflows/pages.yml  Publishes the demo to GitHub Pages
 ```
 
 ## Not included
